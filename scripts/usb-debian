@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+out="$project/out"
+reference="$out/usb-reference"
+result="$out/usb-debian"
+release=https://github.com/symops/pelican-6.18/releases/download/v6.18.59
+archive=rescue.root.emmc.cpio.gz_pad.img
+busybox="$project/.work/linux/initramfs/bin/busybox"
+if [[ ${1:-} == ssh ]]; then
+    result="$out/usb-debian-ssh"
+elif [[ $# != 0 ]]; then
+    printf 'Aufruf: %s [ssh]\n' "$0" >&2
+    exit 2
+fi
+stage=$(mktemp -d "$out/.usb-debian.XXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+
+(
+    cd -- "$reference"
+    sha256sum --check <<'SUMS'
+1a0bbb76e1d6bb2341008dd5bb24b62933f6f83ee5779d3979715e89c6514a4c  emmc.uImage
+5bb8ed201159c964ba4cf4678f15c633c6e1c4973b14af1fd0366d6b6aa4f332  rescue.emmc.dtb
+SUMS
+)
+( cd -- "$out/rootfs"; sha256sum --check SHA256SUMS )
+curl -fsSL --retry 2 -o "$stage/modules.tar.xz" "$release/modules.tar.xz"
+printf '%s  %s\n' f416cdf2927af55ac8a1d9687555ce72fbdd75d9d42386af3055f77802ef70ce "$stage/modules.tar.xz" | sha256sum -c
+
+mkdir -p "$stage"/{files,init,overlay}
+root="$stage/init"
+overlay="$stage/overlay"
+mkdir -p "$root"/{bin,dev,lib/modules,media,newroot,proc,sys,www}
+chmod 0755 "$root"
+install -m 0755 "$busybox" "$root/bin/busybox"
+install -m 0755 "$project/usb-debian/init" "$root/init"
+
+mkdir -p "$overlay"/{usr/lib/modules,usr/local/lib/pelican-usb,usr/local/share/pelican-usb,etc/systemd/system/multi-user.target.wants}
+tar -xJf "$stage/modules.tar.xz" -C "$overlay/usr/lib/modules"
+for module in usb-storage uas; do
+    file="$overlay/usr/lib/modules/6.18.59/kernel/drivers/usb/storage/$module.ko"
+    [[ $(modinfo -F vermagic "$file") == '6.18.59 '* ]]
+    install -m 0644 "$file" "$root/lib/modules/"
+done
+rm -f -- "$overlay/usr/lib/modules/6.18.59/"{build,source}
+install -m 0755 "$busybox" "$overlay/usr/local/lib/pelican-usb/busybox"
+install -m 0644 "$project/usb-debian/pelican-usb-status.service" "$overlay/etc/systemd/system/"
+ln -s ../pelican-usb-status.service "$overlay/etc/systemd/system/multi-user.target.wants/pelican-usb-status.service"
+ln -s /dev/null "$overlay/etc/systemd/system/smartmontools.service"
+printf '%s\n' 'PelicanNAS Debian USB boot OK' 'Debian 13 ARM64' > "$overlay/usr/local/share/pelican-usb/index.html"
+if [[ ${1:-} == ssh ]]; then
+    "$project/scripts/pelican-ssh" overlay "$overlay"
+fi
+
+xz -dc "$out/rootfs/debian-13-arm64.tar.xz" > "$stage/rootfs.tar"
+tar --append --file="$stage/rootfs.tar" --owner=0 --group=0 -C "$overlay" usr etc
+xz -T2 -3 -c "$stage/rootfs.tar" > "$stage/files/pelican-debian.tar.xz"
+( cd -- "$stage/files"; sha256sum pelican-debian.tar.xz ) > "$root/rootfs.sha256"
+
+(
+    cd -- "$root"
+    find . -print0 | sort -z | cpio --quiet --null -o -H newc --owner=0:0
+) | gzip -n -9 > "$stage/init.cpio.gz"
+python3 - "$stage/init.cpio.gz" "$stage/files/$archive" <<'PYTHON'
+from pathlib import Path
+import sys
+payload = Path(sys.argv[1]).read_bytes()
+if len(payload) > 4_194_304:
+    sys.exit("Das Initramfs überschreitet die Bootloader-Grenze von 4 MiB.")
+Path(sys.argv[2]).write_bytes(payload.ljust(4_194_304, b"\0"))
+PYTHON
+cp -- "$reference/"{emmc.uImage,rescue.emmc.dtb} "$stage/files/"
+mkdir -p "$result"
+if [[ ${1:-} == ssh ]]; then
+    chmod 0700 "$result"
+    chmod 0600 "$stage/files/pelican-debian.tar.xz"
+fi
+mv -f -- "$stage/files/"* "$result/"
+( cd -- "$result"; sha256sum * > "../${result##*/}-SHA256SUMS"; sha256sum -c "../${result##*/}-SHA256SUMS" )

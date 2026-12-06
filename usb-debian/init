@@ -1,0 +1,76 @@
+#!/bin/busybox sh
+
+bb=/bin/busybox
+
+if [ "${1:-}" = bound ] || [ "${1:-}" = renew ]; then
+    exec "$bb" ip -4 addr add "$ip/${mask:-24}" dev "$interface"
+fi
+[ -z "${1:-}" ] || exit 0
+
+"$bb" mount -t devtmpfs devtmpfs /dev
+exec </dev/null >/dev/console 2>&1
+"$bb" mount -t proc proc /proc
+"$bb" mount -t sysfs sysfs /sys
+
+fail() {
+    printf 'PelicanNAS Debian USB: %s\n' "$1" | "$bb" tee /www/index.html
+    if "$bb" ip link set eth0 up; then
+        "$bb" udhcpc -f -q -n -t 10 -T 3 -i eth0 -s /init -x hostname:pelicannas-usb
+        "$bb" httpd -f -u 65534:65534 -p 8080 -h /www &
+    fi
+    while :; do "$bb" sleep 3600; done
+}
+
+model=$("$bb" tr -d '\000' < /sys/firmware/devicetree/base/model)
+[ "$model" = 'WD My Cloud Home Duo' ] || fail 'Unerwartetes Gerätemodell'
+
+for module in usb-storage uas; do
+    "$bb" insmod "/lib/modules/$module.ko" || fail "USB-Treiber $module konnte nicht geladen werden"
+done
+
+find_payload() {
+    for entry in /sys/class/block/*; do
+        [ -f "$entry/partition" ] || continue
+        physical=$("$bb" readlink -f "$entry") || continue
+        case "$physical" in */usb[0-9]*/*) ;; *) continue ;; esac
+        "$bb" mount -t vfat -o ro,nodev,nosuid,noexec "/dev/${entry##*/}" /media || continue
+        if [ -f /media/pelican-debian.tar.xz ]; then
+            return 0
+        fi
+        "$bb" umount /media || return 1
+    done
+    return 1
+}
+
+# These SoC-specific USB clock and VBUS operations follow the Pelican port's rescue init.
+enable_usb() {
+    clk=$("$bb" devmem 0x9800000c) && "$bb" devmem 0x9800000c 32 "$((clk | 0x10))"
+    direction=$("$bb" devmem 0x9801b100) && "$bb" devmem 0x9801b100 32 "$((direction | 0x80000))"
+    power=$("$bb" devmem 0x9801b110) && "$bb" devmem 0x9801b110 32 "$((power | 0x80000))"
+}
+
+if ! find_payload; then
+    enable_usb
+    for wait in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+        find_payload && break
+        "$bb" sleep 1
+    done
+fi
+[ -f /media/pelican-debian.tar.xz ] || fail 'Rootfs-Datei auf dem USB-Stick fehlt'
+
+for node in /dev/mmcblk0 /dev/mmcblk0boot[01] /dev/mmcblk0p*; do
+    [ -b "$node" ] || continue
+    "$bb" blockdev --setro "$node" || fail 'eMMC konnte nicht auf schreibgeschützt gesetzt werden'
+done
+
+( cd /media && "$bb" sha256sum -c /rootfs.sha256 ) || fail 'Rootfs-Prüfsumme stimmt nicht'
+"$bb" mount -t tmpfs -o size=448m,mode=0755 tmpfs /newroot || fail 'RAM-Dateisystem konnte nicht angelegt werden'
+"$bb" tar -xJpf /media/pelican-debian.tar.xz -C /newroot || fail 'Debian konnte nicht entpackt werden'
+[ -x /newroot/sbin/init ] || fail 'Debian-init fehlt'
+"$bb" umount /media || fail 'USB-Stick konnte nicht ausgehängt werden'
+
+"$bb" mkdir -p /newroot/dev /newroot/proc /newroot/sys
+for fs in proc sys dev; do
+    "$bb" mount -o move "/$fs" "/newroot/$fs" || fail "Mountpunkt $fs konnte nicht verschoben werden"
+done
+exec "$bb" switch_root -c /dev/console /newroot /sbin/init

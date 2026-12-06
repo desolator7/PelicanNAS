@@ -1,0 +1,15 @@
+[Unit]
+Description=Temperaturabhängige Lüftersteuerung für PelicanNAS
+After=pelican-standby.service
+
+[Service]
+Type=notify
+NotifyAccess=all
+ExecStart=/usr/local/sbin/pelican-fan
+ExecStopPost=/usr/local/sbin/pelican-fan --failsafe
+Restart=on-failure
+RestartSec=5s
+WatchdogSec=45s
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,11 @@
+[Unit]
+Description=Lokaler PelicanNAS-Steuerzugriff
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/lib/pelican-web/control.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+UMask=0077
+RuntimeMaxSec=175s

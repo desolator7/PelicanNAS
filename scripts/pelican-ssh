@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+keys="$project/.work/usb-ssh"
+host_alias=pelicannas-usb-dev
+
+case ${1:-} in
+    key)
+        umask 077
+        mkdir -p -- "$keys"
+        chmod 0700 "$keys"
+        exec 9>"$keys/lock"
+        flock 9
+        for identity in client host; do
+            if [[ ! -f "$keys/$identity" ]]; then
+                ssh-keygen -q -t ed25519 -N '' -C "pelicannas-usb-$identity" -f "$keys/$identity"
+            fi
+            ssh-keygen -y -f "$keys/$identity" > "$keys/$identity.pub"
+        done
+        printf '%s %s\n' "$host_alias" "$(cat "$keys/host.pub")" > "$keys/known_hosts"
+        ;;
+    overlay)
+        overlay=${2:?Overlay-Pfad fehlt}
+        test -d "$overlay"
+        install -d -m 0755 "$overlay/etc/ssh/sshd_config.d" "$overlay/etc/systemd/system/multi-user.target.wants"
+        install -m 0600 "$keys/host" "$overlay/etc/ssh/ssh_host_ed25519_key"
+        install -m 0644 "$keys/host.pub" "$overlay/etc/ssh/ssh_host_ed25519_key.pub"
+        install -m 0644 "$keys/client.pub" "$overlay/etc/ssh/pelican_developer.keys"
+        cat > "$overlay/etc/ssh/sshd_config.d/10-pelican-usb-ssh.conf" <<'SSH'
+HostKey /etc/ssh/ssh_host_ed25519_key
+PermitRootLogin prohibit-password
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthenticationMethods publickey
+AllowUsers root
+AuthorizedKeysFile /etc/ssh/pelican_developer.keys
+DisableForwarding yes
+SSH
+        ln -sfn /usr/lib/systemd/system/ssh.service "$overlay/etc/systemd/system/multi-user.target.wants/ssh.service"
+        ;;
+    connect)
+        host=$(python3 -c 'from ipaddress import IPv4Address; import sys; print(IPv4Address(sys.argv[1]))' "${2:?IPv4-Adresse fehlt}")
+        shift 2
+        exec ssh -F /dev/null -i "$keys/client" -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o CheckHostIP=no \
+            -o "UserKnownHostsFile=$keys/known_hosts" -o "HostKeyAlias=$host_alias" \
+            -o ConnectTimeout=5 "root@$host" "$@"
+        ;;
+    *)
+        printf 'Aufruf: %s key | connect IPv4 [BEFEHL]\n' "$0" >&2
+        exit 2
+        ;;
+esac

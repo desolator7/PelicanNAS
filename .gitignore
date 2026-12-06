@@ -1,0 +1,25 @@
+# Build-Umgebungen, Images, Sicherungen und erzeugte Zugangsdaten
+/.work/
+/out/
+/.local/
+/.venv/
+
+# Lokale Konfiguration und Schlüssel
+.env
+.env.*
+!.env.example
+*.local.conf
+*.local.json
+*.key
+*.pem
+*.agekey
+*.p12
+*.pfx
+
+# Python und Editor-Dateien
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.swp
+*~

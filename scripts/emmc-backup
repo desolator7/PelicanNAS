@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Receive a read-only Pelican eMMC backup over pinned SSH."""
+
+import argparse
+import gzip
+import hashlib
+import ipaddress
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+PROJECT = Path(__file__).resolve().parents[1]
+KEYS = PROJECT / ".work/emmc-access"
+NAMES = {"mmcblk0", "mmcblk0boot0", "mmcblk0boot1"}
+
+
+def prepare_key():
+    KEYS.mkdir(mode=0o700, exist_ok=True)
+    identity = KEYS / "client_key"
+    if not identity.exists():
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(identity)], check=True)
+    if not identity.with_suffix(".pub").is_file():
+        raise ValueError("Der öffentliche Sicherungsschlüssel fehlt.")
+
+
+def ssh_command(host, command):
+    return [
+        "ssh", "-T", "-F", "/dev/null", "-p", "2222", "-i", str(KEYS / "client_key"),
+        "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=yes",
+        "-o", "GlobalKnownHostsFile=/dev/null", "-o", f"UserKnownHostsFile={KEYS / 'known_hosts'}",
+        "-o", "HostKeyAlias=pelicannas-emmc", "-o", "ConnectTimeout=5",
+        "-o", "ServerAliveInterval=20", "-o", "ServerAliveCountMax=3",
+        f"root@{host}", command,
+    ]
+
+
+def inventory(host):
+    data = subprocess.run(
+        ssh_command(host, "inventory"), check=True, stdout=subprocess.PIPE, text=True, timeout=20,
+    ).stdout
+    devices = {}
+    for line in data.splitlines():
+        fields = line.split("\t")
+        if fields[0] == "disk" and len(fields) == 3:
+            _, name, count = fields
+            if name not in NAMES or name in devices or int(count) <= 0 or int(count) % 512:
+                raise ValueError(f"Unerwartetes eMMC-Inventar: {line}")
+            devices[name] = int(count)
+    if "mmcblk0" not in devices:
+        raise ValueError("Das eMMC-Inventar enthält keinen Hauptdatenträger.")
+    return data, devices
+
+
+def receive_disk(host, name, size, destination):
+    digest = hashlib.sha256()
+    received = 0
+    with subprocess.Popen(ssh_command(host, f"read:{name}"), stdout=subprocess.PIPE) as transfer:
+        try:
+            with gzip.open(destination, "xb", compresslevel=1) as archive:
+                while chunk := transfer.stdout.read(1024 * 1024):
+                    received += len(chunk)
+                    if received > size:
+                        raise ValueError(f"{name} ist größer als im Inventar angegeben.")
+                    digest.update(chunk)
+                    archive.write(chunk)
+            if transfer.wait() != 0:
+                raise RuntimeError(f"SSH-Übertragung von {name} fehlgeschlagen.")
+        finally:
+            if transfer.poll() is None:
+                transfer.terminate()
+
+    with gzip.open(destination, "rb") as archive:
+        verified = hashlib.file_digest(archive, "sha256").hexdigest()
+    if received != size or verified != digest.hexdigest():
+        raise ValueError(f"Längen- oder Prüfsummenfehler bei {name}.")
+    return verified
+
+
+def backup(host, destination):
+    metadata, devices = inventory(host)
+    destination = destination.resolve()
+    if destination.exists():
+        raise FileExistsError(destination)
+    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    required = sum(devices.values())
+    if shutil.disk_usage(destination.parent).free < required + required // 100:
+        raise OSError("Für die eMMC-Sicherung steht zu wenig Speicher zur Verfügung.")
+
+    with tempfile.TemporaryDirectory(prefix=".emmc.", dir=destination.parent) as temp:
+        staging = Path(temp)
+        raw_hashes = []
+        manifest = []
+        (staging / "inventory.tsv").write_text(metadata)
+        for name, size in devices.items():
+            filename = f"{name}.img.gz"
+            artifact = staging / filename
+            print(f"Lese {name} ({size:,} Byte) …", flush=True)
+            checksum = receive_disk(host, name, size, artifact)
+            raw_hashes.append(f"{checksum}\t{name}\t{size}")
+            with artifact.open("rb") as compressed:
+                manifest.append(f"{hashlib.file_digest(compressed, 'sha256').hexdigest()}  {filename}")
+        (staging / "RAW-SHA256.tsv").write_text("\n".join(raw_hashes) + "\n")
+
+        destination.mkdir(mode=0o700)
+        for artifact in staging.iterdir():
+            artifact.rename(destination / artifact.name)
+        (destination / "SHA256SUMS").write_text("\n".join(manifest) + "\n")
+    print(f"Geprüfte eMMC-Sicherung: {destination}")
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_subparsers(dest="action", required=True)
+    modes.add_parser("key", help="eigenen Client-Schlüssel für den Sicherungsstick anlegen")
+    modes.add_parser("inventory").add_argument("host", type=ipaddress.IPv4Address)
+    save = modes.add_parser("save")
+    save.add_argument("host", type=ipaddress.IPv4Address)
+    save.add_argument("output", type=Path)
+    args = parser.parse_args()
+    if args.action == "key":
+        prepare_key()
+    elif args.action == "inventory":
+        print(inventory(args.host)[0], end="")
+    else:
+        backup(args.host, args.output)
+
+
+if __name__ == "__main__":
+    main()

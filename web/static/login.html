@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Bei der PelicanNAS-Verwaltung im Heimnetz anmelden.">
+  <title>Anmelden | PelicanNAS</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body class="login-page">
+  <header class="top">
+    <div class="top-inner">
+      <a class="brand" href="/" aria-label="PelicanNAS, Startseite"><span class="brand-mark" aria-hidden="true"></span>PelicanNAS</a>
+    </div>
+  </header>
+  <main class="login-main">
+    <div class="login-panel">
+      <div class="login-identity">
+        <span class="login-device brand-mark" aria-hidden="true"></span>
+        <p class="login-product">PelicanNAS</p>
+        <p>NAS-Verwaltung im Heimnetz</p>
+      </div>
+      <div class="login-fields">
+        <h1>Anmelden</h1>
+        <p>Verwende deine Zugangsdaten für das Webinterface.</p>
+        <form action="/login" method="post" class="stack-form">
+          <label for="username">Benutzername</label>
+          <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="128" required aria-describedby="login-error" data-login-credentials>
+          <label for="password">Passwort</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" maxlength="512" required aria-describedby="login-error" data-login-credentials>
+          <button type="submit">Anmelden</button>
+          <p id="login-error" class="login-error" role="alert"><!-- LOGIN_ERROR --></p>
+        </form>
+      </div>
+    </div>
+  </main>
+</body>
+</html>

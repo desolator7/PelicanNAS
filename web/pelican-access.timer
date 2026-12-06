@@ -1,0 +1,9 @@
+[Unit]
+Description=PelicanNAS-Dateifreigaben nach dem Systemstart einrichten
+
+[Timer]
+OnBootSec=45s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

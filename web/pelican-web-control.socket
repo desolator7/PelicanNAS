@@ -1,0 +1,11 @@
+[Unit]
+Description=Lokale Steuerschnittstelle für das PelicanNAS-Webinterface
+
+[Socket]
+ListenStream=/run/pelican-web-control.sock
+Accept=yes
+SocketUser=root
+SocketGroup=pelican-web
+SocketMode=0660
+MaxConnections=8
+RemoveOnStop=yes

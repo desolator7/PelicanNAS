@@ -1,0 +1,11 @@
+[Unit]
+Description=Lokale PelicanNAS-Dateischnittstelle
+
+[Socket]
+ListenStream=/run/pelican-file-manager.sock
+Accept=yes
+SocketUser=root
+SocketGroup=pelican-web
+SocketMode=0660
+MaxConnections=8
+RemoveOnStop=yes

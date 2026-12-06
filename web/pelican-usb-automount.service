@@ -1,0 +1,9 @@
+[Unit]
+Description=Registrierte PelicanNAS-USB-Volumes entsperren und einbinden
+After=network.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -u /usr/local/lib/pelican-web/usb_automount.py
+TimeoutStartSec=5min
+UMask=0077

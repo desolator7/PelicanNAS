@@ -1,0 +1,7 @@
+[Unit]
+Description=PelicanNAS-Zeitpläne für Ordnertransfers prüfen
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/pelican-web/transfer_jobs.py tick
+UMask=0077

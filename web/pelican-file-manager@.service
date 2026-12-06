@@ -1,0 +1,12 @@
+[Unit]
+Description=PelicanNAS-Dateiaktion
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/lib/pelican-web/file_manager.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+NoNewPrivileges=yes
+UMask=0007
+Nice=5

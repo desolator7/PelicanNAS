@@ -1,0 +1,43 @@
+#!/bin/busybox sh
+
+bb=/bin/busybox
+
+# The DHCP client runs this same script for lease events.
+case "${1:-}" in
+    deconfig)
+        "$bb" ip -4 addr flush dev "$interface"
+        exit
+        ;;
+    bound|renew)
+        "$bb" ip -4 addr add "$ip/${mask:-24}" dev "$interface" || exit 1
+        printf '%s\n' "$ip" > /run/boot-ip
+        exit
+        ;;
+    '') ;;
+    *) exit 0 ;;
+esac
+
+"$bb" mount -t devtmpfs devtmpfs /dev
+exec </dev/null >/dev/console 2>&1
+
+version=$("$bb" uname -r)
+printf 'PelicanNAS USB boot OK\nLinux %s arm64\n' "$version" > /www/index.html
+"$bb" cat /www/index.html
+
+if "$bb" ip link set eth0 up &&
+   "$bb" udhcpc -f -q -n -t 12 -T 3 -i eth0 -s /init -x hostname:pelicannas-usb &&
+   read -r address < /run/boot-ip; then
+    printf 'Status: http://%s:8080/\n' "$address"
+    "$bb" httpd -f -u 65534:65534 -p "$address:8080" -h /www &
+    if [ -x /bin/start-emmc ]; then
+        if /bin/start-emmc "$address"; then
+            printf '%s\n' 'PelicanNAS eMMC backup ready' > /www/emmc.txt
+        else
+            printf '%s\n' 'PelicanNAS eMMC backup unavailable; check serial boot log' > /www/emmc.txt
+        fi
+    fi
+fi
+
+while :; do
+    "$bb" sleep 3600
+done

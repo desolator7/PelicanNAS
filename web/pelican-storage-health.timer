@@ -1,0 +1,10 @@
+[Unit]
+Description=PelicanNAS-SMART-Verlauf täglich prüfen
+
+[Timer]
+OnBootSec=20min
+OnUnitActiveSec=1d
+Persistent=true
+
+[Install]
+WantedBy=timers.target

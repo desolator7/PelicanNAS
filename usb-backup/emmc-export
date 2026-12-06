@@ -1,0 +1,35 @@
+#!/bin/sh
+set -eu
+
+bb=/bin/busybox
+
+check_disk() {
+    [ -b "/dev/$1" ] && [ "$("$bb" cat "/sys/class/block/$1/ro")" = 1 ]
+}
+
+case "${SSH_ORIGINAL_COMMAND:-}" in
+    inventory)
+        check_disk mmcblk0 || exit 1
+        for name in mmcblk0 mmcblk0boot0 mmcblk0boot1; do
+            [ -b "/dev/$name" ] || continue
+            check_disk "$name" || exit 1
+            sectors=$("$bb" cat "/sys/class/block/$name/size")
+            printf 'disk\t%s\t%s\n' "$name" "$((sectors * 512))"
+        done
+        for partition in /sys/class/block/mmcblk0/mmcblk0p*; do
+            [ -f "$partition/start" ] || continue
+            start=$("$bb" cat "$partition/start")
+            sectors=$("$bb" cat "$partition/size")
+            printf 'partition\t%s\t%s\t%s\n' "${partition##*/}" "$start" "$sectors"
+        done
+        ;;
+    read:mmcblk0|read:mmcblk0boot0|read:mmcblk0boot1)
+        name=${SSH_ORIGINAL_COMMAND#read:}
+        check_disk "$name" || exit 1
+        exec "$bb" cat "/dev/$name"
+        ;;
+    *)
+        printf '%s\n' 'Erlaubt sind nur das Inventar und das Lesen der eMMC.' >&2
+        exit 1
+        ;;
+esac

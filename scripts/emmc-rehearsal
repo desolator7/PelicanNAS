@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+backup=$(realpath "${1:?Pfad zur eMMC-Sicherung fehlt}")
+cd -- "$project"
+usb=out/usb-debian-ssh
+mkdir -p .work/emmc-lab out/emmc-rehearsal
+stage=$(mktemp -d .work/emmc-lab/run.XXXXXX)
+trap 'python3 -c "import shutil, sys; shutil.rmtree(sys.argv[1])" "$stage"' EXIT
+result="$stage/result"
+mkdir -- "$result"
+tool=.work/emmc-lab/verona-tool
+tool_digest=b0eb66290089d815b6daf1ee2b0cbbae5f5d5930066f894f8181a9e085c798b1
+if [[ ! -x "$tool" ]]; then
+    curl -fsSL --retry 2 -o "$stage/verona-tool" https://github.com/symops/verona-tool/releases/download/v1.0/verona-tool
+    printf '%s  %s\n' "$tool_digest" "$stage/verona-tool" | sha256sum -c
+    install -m 0700 "$stage/verona-tool" "$tool"
+fi
+printf '%s  %s\n' "$tool_digest" "$tool" | sha256sum -c
+verona=(.work/qemu-aarch64 -L .work/debian-amd64/usr/aarch64-linux-gnu "$tool" --platform pelican)
+busybox=.work/linux/initramfs/bin/busybox
+
+read -r backup_digest backup_size < <(awk -F '\t' '$2 == "mmcblk0" {print $1, $3}' "$backup/RAW-SHA256.tsv")
+[[ "$backup_digest" =~ ^[a-f0-9]{64}$ && "$backup_size" =~ ^[0-9]+$ ]]
+gzip -dc "$backup/mmcblk0.img.gz" > "$stage/original.img"
+[[ $(stat -c '%s' "$stage/original.img") == "$backup_size" ]]
+printf '%s  %s\n' "$backup_digest" "$stage/original.img" | sha256sum -c
+"${verona[@]}" --device "$stage/original.img" --backup="$stage/original.table"
+cmp "$stage/original.table" "$backup/verona-table.img"
+( cd -- "$usb"; sha256sum -c ../usb-debian-ssh-SHA256SUMS )
+
+read -r start sectors < <(python3 - "$stage/original.img" <<'PYTHON'
+import struct
+import sys
+
+with open(sys.argv[1], 'rb') as image:
+    mbr = image.read(512)
+    if mbr[510:] != b'\x55\xaa' or mbr[498] != 0x05:
+        sys.exit('Unerwartete MBR-Partitionstabelle')
+    extended, extended_size = struct.unpack_from('<II', mbr, 502)
+    image.seek(extended * 512)
+    ebr = image.read(512)
+    if ebr[510:] != b'\x55\xaa' or ebr[450] != 0x83 or ebr[466] != 0x83:
+        sys.exit('Unerwartetes Layout der logischen Partitionen')
+    p5, p5_size = struct.unpack_from('<II', ebr, 454)
+    p6, p6_size = struct.unpack_from('<II', ebr, 470)
+    if not 0 < p5 < p5 + p5_size <= p6 < p6 + p6_size <= extended_size:
+        sys.exit('Unerwartete Partitionsgrenzen')
+    print(extended + p5, p5_size)
+PYTHON
+)
+expected=$(awk -F '\t' '$1 == "mmcblk0p5" {print $2, $3}' "$backup/partition-layout.tsv")
+[[ "$start $sectors" == "$expected" ]]
+offset=$(( start * 512 ))
+size=$(( sectors * 512 ))
+[[ $(blkid -p -s TYPE -o value -O "$offset" -S "$size" "$stage/original.img") == ext4 ]]
+
+uuid=$(uuidgen)
+mkdir -p "$stage/init"/{bin,dev,newroot,proc,sys}
+install -m 0755 "$busybox" "$stage/init/bin/busybox"
+install -m 0755 emmc/init "$stage/init/init"
+printf '%s\n' "$uuid" > "$stage/init/root.uuid"
+.work/qemu-aarch64 "$busybox" sh -n emmc/init
+(
+    cd -- "$stage/init"
+    find . -print0 | sort -z | cpio --quiet --null -o -H newc --owner=0:0
+) | gzip -n -9 > "$result/emmc-initramfs.img"
+[[ $(stat -c '%s' "$result/emmc-initramfs.img") -le 4194304 ]]
+truncate -s 4194304 "$result/emmc-initramfs.img"
+cp -- "$usb/emmc.uImage" "$result/"
+cp -- "$usb/rescue.emmc.dtb" "$result/emmc.dtb"
+
+mkdir -p "$stage/overlay"/{etc,usr/local/share/pelican-usb}
+printf 'UUID=%s / ext4 defaults,noatime 0 1\n' "$uuid" > "$stage/overlay/etc/fstab"
+printf '%s\n' 'PelicanNAS Debian eMMC boot OK' 'Debian 13 ARM64' > "$stage/overlay/usr/local/share/pelican-usb/index.html"
+chmod 0644 "$stage/overlay/etc/fstab" "$stage/overlay/usr/local/share/pelican-usb/index.html"
+xz -dc "$usb/pelican-debian.tar.xz" > "$stage/rootfs.tar"
+tar --append --file="$stage/rootfs.tar" --owner=0 --group=0 -C "$stage/overlay" \
+    etc/fstab usr/local/share/pelican-usb/index.html
+truncate -s "$size" "$stage/rootfs.ext4"
+mke2fs -q -t ext4 -F -m 0 -U "$uuid" -L PELICANROOT -d "$stage/rootfs.tar" "$stage/rootfs.ext4"
+e2fsck -fn "$stage/rootfs.ext4"
+[[ $(blkid -p -s UUID -o value "$stage/rootfs.ext4") == "$uuid" ]]
+debugfs -R 'cat /etc/fstab' "$stage/rootfs.ext4" 2>/dev/null | grep -Fx "UUID=$uuid / ext4 defaults,noatime 0 1"
+
+clone="$stage/rehearsal.img"
+cp --reflink=auto --sparse=always "$stage/original.img" "$clone"
+[[ -f "$clone" && ! -L "$clone" ]]
+slots=(--write "5:$result/emmc.uImage" --write "7:$result/emmc.dtb" --write "9:$result/emmc-initramfs.img")
+"${verona[@]}" --device "$clone" --dry-run "${slots[@]}" | tee "$result/verona-dry-run.log"
+"${verona[@]}" --device "$clone" "${slots[@]}"
+"${verona[@]}" --device "$clone" --list > "$result/verona-installed.log"
+for slot in 5:emmc.uImage 7:emmc.dtb 9:emmc-initramfs.img; do
+    "${verona[@]}" --device "$clone" --read "${slot%%:*}:$stage/readback.img"
+    cmp "$stage/readback.img" "$result/${slot#*:}"
+done
+
+python3 - "$stage" "$offset" "$size" "$backup_digest" <<'PYTHON' | tee "$result/rehearsal.log"
+import hashlib
+from pathlib import Path
+import struct
+import sys
+
+stage = Path(sys.argv[1])
+partition_offset, partition_size = map(int, sys.argv[2:4])
+chunk_size = 4 << 20
+table_offset = 0x620000
+table = (stage / 'original.table').read_bytes()
+partition_list_length = struct.unpack_from('<I', table, 24)[0]
+slots_start = 32 + partition_list_length
+areas = [(table_offset, len(table))]
+for slot, name in [(5, 'emmc.uImage'), (7, 'emmc.dtb'), (9, 'emmc-initramfs.img')]:
+    offset = struct.unpack_from('<I', table, slots_start + 32 * slot + 10)[0]
+    areas.append((offset, (stage / 'result' / name).stat().st_size))
+areas.append((partition_offset, partition_size))
+areas.sort()
+
+with (stage / 'original.img').open('rb') as original, (stage / 'rehearsal.img').open('r+b') as candidate:
+    with (stage / 'rootfs.ext4').open('rb') as filesystem:
+        candidate.seek(partition_offset)
+        while data := filesystem.read(chunk_size):
+            candidate.write(data)
+        candidate.seek(partition_offset)
+        filesystem.seek(0)
+        while data := filesystem.read(chunk_size):
+            if candidate.read(len(data)) != data:
+                sys.exit('eMMC-Systempartition stimmt beim Rücklesen nicht überein')
+
+    position = 0
+    image_size = (stage / 'original.img').stat().st_size
+    for offset, length in areas + [(image_size, 0)]:
+        if not position <= offset <= offset + length <= image_size:
+            sys.exit('Überlappende oder ungültige Schreibbereiche')
+        original.seek(position)
+        candidate.seek(position)
+        while position < offset:
+            count = min(chunk_size, offset - position)
+            if original.read(count) != candidate.read(count):
+                sys.exit(f'Änderung außerhalb der Zielbereiche ab Byte {position}')
+            position += count
+        position = offset + length
+    print('Änderungen auf VERONA-Tabelle, normale Boot-Slots und WD-Cache-Partition begrenzt.')
+
+    for offset, size in areas:
+        original.seek(offset)
+        candidate.seek(offset)
+        while size:
+            data = original.read(min(size, chunk_size))
+            candidate.write(data)
+            size -= len(data)
+    candidate.seek(0)
+    restored = hashlib.file_digest(candidate, 'sha256').hexdigest()
+    if restored != sys.argv[4]:
+        sys.exit('Wiederhergestellte Kopie weicht von der eMMC-Sicherung ab')
+    print(f'Wiederhergestellte eMMC-Kopie bytegenau bestätigt. SHA256 {restored}')
+PYTHON
+
+printf 'Partition: mmcblk0p5\nStartsektor: %s\nSektoren: %s\nUUID: %s\n' "$start" "$sectors" "$uuid" > "$result/rootfs-layout.txt"
+xz -T2 -3 -c "$stage/rootfs.ext4" > "$result/rootfs.ext4.xz"
+( cd -- "$result"; sha256sum emmc.uImage emmc.dtb emmc-initramfs.img rootfs.ext4.xz > SHA256SUMS; sha256sum -c SHA256SUMS )
+destination="out/emmc-rehearsal/$(date -u +%Y%m%d-%H%M%S)-${stage##*.}"
+mv -- "$result" "$destination"
+printf 'Offline geprüfte Artefakte in %s\n' "$destination"

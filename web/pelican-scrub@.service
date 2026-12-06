@@ -1,0 +1,9 @@
+[Unit]
+Description=PelicanNAS-Btrfs-Scrub für %i
+After=pelican-unlock@%i.service srv-pelican-%i.mount
+Requires=pelican-unlock@%i.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/pelican-web/storage_health.py --scrub-role %i
+TimeoutStartSec=7d

@@ -1,0 +1,14 @@
+[Unit]
+Description=PelicanNAS-Snapshot %i in einen neuen Wiederherstellungsordner ausgeben
+Wants=pelican-unlock@data.service
+After=pelican-unlock@data.service srv-pelican-data.mount
+StartLimitIntervalSec=1h
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/pelican-web/snapshots.py worker %i
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=0
+UMask=0077

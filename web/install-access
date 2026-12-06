@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Run on PelicanNAS from the extracted web directory.
+cd -- "$(dirname -- "$0")"
+[[ $(findmnt -nro SOURCE -M /) == /dev/mmcblk0p5 ]]
+[[ $(uname -m) == aarch64 ]]
+command -v testparm >/dev/null
+command -v setfacl >/dev/null
+install -d -m 0755 /usr/local/lib/pelican-web/static
+install -d -m 0700 /etc/pelicannas/access
+if [[ ! -e /etc/pelicannas/access/smb.conf.previous ]]; then
+    install -m 0600 /etc/samba/smb.conf /etc/pelicannas/access/smb.conf.previous
+fi
+install -m 0644 ./*.py /usr/local/lib/pelican-web/
+install -m 0644 static/* /usr/local/lib/pelican-web/static/
+install -m 0644 99-pelican-usb-{power,automount}.rules /etc/udev/rules.d/
+install -m 0644 pelican-access.{service,timer} pelican-sftp.service pelican-web-control@.service /etc/systemd/system/
+install -m 0644 pelican-transfer.service pelican-transfer-schedule.{service,timer} /etc/systemd/system/
+install -m 0644 pelican-usb-automount.{service,timer} /etc/systemd/system/
+install -m 0644 pelican-usb-scrub@.service /etc/systemd/system/
+install -m 0644 pelican-file-manager.socket pelican-file-manager@.service pelican-web.service /etc/systemd/system/
+systemctl daemon-reload
+udevadm control --reload
+systemctl enable pelican-access.timer
+systemctl restart pelican-access.service pelican-web.service
+systemctl start pelican-access.timer
+systemctl enable --now pelican-usb-automount.timer
+systemctl enable --now pelican-transfer-schedule.timer

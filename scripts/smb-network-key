@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set +x
+set -euo pipefail
+
+project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+host=${2:?IPv4-Adresse der Duo fehlt}
+ssh=("$project/scripts/pelican-ssh" connect "$host")
+
+case ${1:-} in
+    credentials)
+        share=${3:?SMB-Freigabe fehlt}
+        username=${4:?SMB-Benutzer fehlt}
+        folder=${5:-}
+        action=configure
+        ;;
+    discover)
+        username=${3:?SMB-Benutzer fehlt}
+        share=${4:-}
+        folder=${5:-}
+        action=discover
+        ;;
+    check)
+        "${ssh[@]}" /usr/local/sbin/pelican-smb-key check
+        ;;
+    verify)
+        for role in data replica; do
+            expected=$(cat "$project/.work/network-unlock/smb-$role-key.sha256")
+            actual=$("${ssh[@]}" "set -o pipefail; /usr/local/sbin/pelican-smb-key fetch $role | sha256sum")
+            [[ "$actual" == "$expected" ]]
+            printf 'Schlüsseldatei für %s über SMB geprüft.\n' "$role"
+        done
+        ;;
+    *)
+        printf 'Aufruf: %s credentials IPv4-Adresse Freigabe Benutzer [Ordner] | discover IPv4-Adresse Benutzer [Freigabe [Ordner]] | check|verify IPv4-Adresse\n' "$0" >&2
+        exit 2
+        ;;
+esac
+
+if [[ -v action ]]; then
+    read -r -s -p 'SMB-Passwort: ' password
+    printf '\n' >&2
+    [[ -n "$password" ]]
+    printf '%s\0' "$share" "$folder" "$username" "$password" | "${ssh[@]}" /usr/local/sbin/pelican-smb-key "$action"
+    unset password
+fi

@@ -1,0 +1,11 @@
+[Unit]
+Description=Automatischer Standby für die beiden PelicanNAS-SATA-Platten
+After=systemd-udev-trigger.service
+
+[Service]
+ExecStart=/usr/local/sbin/pelican-standby
+Restart=on-failure
+RestartSec=10s
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,18 @@
+[Unit]
+Description=Powertaste der WD My Cloud Home Duo auswerten
+After=systemd-udev-trigger.service
+ConditionPathExists=/sys/firmware/devicetree/base/model
+
+[Service]
+Type=notify
+NotifyAccess=all
+ExecStart=/usr/bin/python3 /usr/local/lib/pelican-web/power_button.py
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+TimeoutStartSec=10s
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

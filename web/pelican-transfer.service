@@ -1,0 +1,9 @@
+[Unit]
+Description=PelicanNAS-Ordnertransfers ausführen
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/pelican-web/transfer_jobs.py
+TimeoutStartSec=0
+UMask=0077
+Nice=5

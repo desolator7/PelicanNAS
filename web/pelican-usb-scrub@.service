@@ -1,0 +1,7 @@
+[Unit]
+Description=PelicanNAS-Btrfs-Scrub für USB-Volume %i
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/pelican-web/storage_health.py --scrub-usb %i
+TimeoutStartSec=7d

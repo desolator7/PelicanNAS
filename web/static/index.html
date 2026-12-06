@@ -1,0 +1,693 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="description" content="System, Datenträger und Dateifreigaben auf PelicanNAS verwalten.">
+  <title>PelicanNAS</title>
+  <link rel="stylesheet" href="./style.css">
+  <script src="/interface.js" defer></script>
+  <script src="/app.js" defer></script>
+  <script src="/access.js" defer></script>
+  <script src="/cloud.js" defer></script>
+  <script src="/file-manager.js" defer></script>
+  <script src="/transfer.js" defer></script>
+  <script src="/snapshots.js" defer></script>
+  <script src="/storage-health.js" defer></script>
+  <script src="/sessions.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Zum Inhalt</a>
+  <header class="top">
+    <div class="top-inner">
+      <div class="top-start">
+        <button id="menu-toggle" class="secondary menu-toggle" type="button" aria-controls="navigation" aria-expanded="false" hidden>Menü</button>
+        <a class="brand" href="#overview" aria-label="PelicanNAS, Systemübersicht"><span class="brand-mark" aria-hidden="true"></span>PelicanNAS</a>
+      </div>
+      <button class="quiet" type="submit" form="logout-form">Abmelden</button>
+    </div>
+  </header>
+  <div class="app-layout">
+    <nav id="navigation" class="navigation" aria-label="Bereiche">
+      <div class="nav-group">
+        <p>System</p>
+        <a href="#overview"><span class="nav-icon icon-overview" aria-hidden="true"></span>Übersicht</a>
+        <a href="#power"><span class="nav-icon icon-power" aria-hidden="true"></span>Energie</a>
+        <a href="#events"><span class="nav-icon icon-connections" aria-hidden="true"></span>Log-Ereignisse</a>
+      </div>
+      <div class="nav-group">
+        <p>Datenträger</p>
+        <a href="#storage"><span class="nav-icon icon-storage" aria-hidden="true"></span>Speicherzustand</a>
+        <a href="#replication"><span class="nav-icon icon-replication" aria-hidden="true"></span>Replikation</a>
+        <a href="#usb"><span class="nav-icon icon-usb" aria-hidden="true"></span>USB</a>
+      </div>
+      <div class="nav-group">
+        <p>Dateizugriff</p>
+        <a href="#files"><span class="nav-icon icon-access" aria-hidden="true"></span>Dateimanager</a>
+        <a href="#cloud"><span class="nav-icon icon-storage" aria-hidden="true"></span>Cloud</a>
+        <a href="#access"><span class="nav-icon icon-access" aria-hidden="true"></span>Freigaben</a>
+        <a href="#connections"><span class="nav-icon icon-connections" aria-hidden="true"></span>Verbindungen</a>
+      </div>
+    </nav>
+    <main id="main" tabindex="-1">
+      <div class="workspace-bar">
+        <span id="current-group">System</span>
+        <div class="workspace-actions">
+          <span id="connection" class="pill" role="status">Verbinden …</span>
+          <button id="refresh" class="secondary" type="button">Aktualisieren</button>
+        </div>
+      </div>
+      <section id="overview" aria-labelledby="page-title">
+        <div class="section-head">
+          <div><h1 id="page-title">Systemübersicht</h1><p id="model">Daten werden geladen …</p></div>
+        </div>
+        <article class="card overview-resources">
+          <h2>Ressourcen</h2>
+          <div class="grid two-grid">
+            <div>
+              <div class="meter-label"><span>Arbeitsspeicher</span><span id="memory-text">…</span></div>
+              <meter id="memory-meter" min="0" max="100" value="0" aria-label="Arbeitsspeicher belegt"></meter>
+            </div>
+            <div>
+              <div class="meter-label"><span>eMMC <span class="help-hint" data-help="eMMC">Der intern verbaute Flash-Speicher enthält das Betriebssystem und die Konfiguration.</span></span><span id="system-text">…</span></div>
+              <meter id="system-meter" min="0" max="100" value="0" aria-label="eMMC belegt"></meter>
+            </div>
+          </div>
+        </article>
+        <div class="grid two-grid overview-details">
+          <article class="card">
+            <h2>System</h2>
+            <dl>
+              <div><dt>Hostname</dt><dd id="hostname">…</dd></div>
+              <div><dt>Betriebssystem</dt><dd id="os">…</dd></div>
+              <div><dt>Kernel</dt><dd id="kernel">…</dd></div>
+              <div><dt>Laufzeit</dt><dd id="uptime">…</dd></div>
+            </dl>
+          </article>
+          <article class="card">
+            <h2>Kühlung</h2>
+            <dl>
+              <div><dt>SoC-Temperatur</dt><dd><span id="temperature">…</span> °C</dd></div>
+              <div><dt>Lüfter</dt><dd id="fan">…</dd></div>
+              <div><dt>PWM <span class="help-hint" data-help="PWM">Das PWM-Signal steuert die Lüfterleistung. Ein höherer Wert lässt den Lüfter schneller drehen.</span></dt><dd id="pwm">…</dd></div>
+            </dl>
+          </article>
+        </div>
+      </section>
+      <section id="power" aria-labelledby="power-title">
+        <div class="section-head"><h1 id="power-title">Energieoptionen</h1></div>
+        <form id="power-form" class="stack-form">
+          <div class="grid two-grid">
+            <article class="card stack-form">
+              <h2>Festplatten und Kühlung</h2>
+              <div class="label-line"><label for="standby-minutes">SATA-Standby nach</label>
+                <span id="standby-description" class="help-hint" data-help="SATA-Standby">Nach der gewählten Leerlaufzeit hält die Platte an. Die Zeit zählt für jede SATA-Platte einzeln.</span>
+              </div>
+              <select id="standby-minutes" aria-describedby="standby-description" disabled>
+                <option value="0">Deaktiviert</option>
+                <option value="5">5 Minuten</option>
+                <option value="10">10 Minuten</option>
+                <option value="15">15 Minuten</option>
+                <option value="30">30 Minuten</option>
+                <option value="60">1 Stunde</option>
+                <option value="120">2 Stunden</option>
+                <option value="240">4 Stunden</option>
+              </select>
+              <div class="label-line"><label for="fan-profile">Lüfterprofil</label>
+                <span id="fan-description" class="help-hint" data-help="Lüfterprofil">Extrem leise nutzt die niedrigste Drehzahl bei kühlem SoC und kühlen Festplatten.</span>
+              </div>
+              <select id="fan-profile" aria-describedby="fan-description" disabled>
+                <option value="balanced">Ausgewogen (Standard)</option>
+                <option value="cool">Kühl</option>
+                <option value="quiet">Leise</option>
+                <option value="extreme">Extrem leise</option>
+              </select>
+            </article>
+            <article class="card stack-form">
+              <h2>Powertaste</h2>
+              <label>Kurz drücken
+                <select id="power-short" disabled>
+                  <option value="ignore">Keine Aktion</option>
+                  <option value="poweroff">Herunterfahren</option>
+                  <option value="reboot">Neustart</option>
+                </select>
+              </label>
+              <label>2 Sekunden halten
+                <select id="power-long" disabled>
+                  <option value="ignore">Keine Aktion</option>
+                  <option value="poweroff">Herunterfahren</option>
+                  <option value="reboot">Neustart</option>
+                </select>
+              </label>
+              <p id="power-button-status" role="status" hidden>Die Powertaste ist auf diesem System gerade nicht verfügbar.</p>
+              <p>Ab 5 Sekunden Halten kann das Gerät ein Ausschalten erzwingen.</p>
+            </article>
+          </div>
+          <div class="inline-form">
+            <button id="power-save" type="submit" disabled>Speichern</button>
+            <p id="power-result" role="status">Einstellungen werden geladen …</p>
+          </div>
+        </form>
+        <article class="card stack-form system-power">
+          <h2>Gerät steuern</h2>
+          <div class="inline-form">
+            <button type="button" class="secondary" id="system-reboot">Neu starten</button>
+            <button type="button" class="secondary" id="system-poweroff">Herunterfahren</button>
+          </div>
+          <p id="system-power-result" role="status"></p>
+        </article>
+        <dialog id="system-power-dialog" class="name-dialog" aria-labelledby="system-power-title">
+          <form method="dialog" class="stack-form">
+            <h2 id="system-power-title"></h2>
+            <p>Offene Dateisitzungen und laufende Aufträge werden unterbrochen.</p>
+            <div class="inline-form">
+              <button value="cancel" class="secondary" autofocus>Abbrechen</button>
+              <button id="system-power-confirm" value="confirm">Bestätigen</button>
+            </div>
+          </form>
+        </dialog>
+      </section>
+      <section id="events" aria-labelledby="events-title">
+        <div class="section-head"><h1 id="events-title">Log-Ereignisse</h1></div>
+        <article class="card stack-form">
+          <label for="event-category">Quelle</label>
+          <select id="event-category">
+            <option value="services">PelicanNAS-Dienste</option>
+            <option value="warnings">Systemwarnungen und Fehler</option>
+          </select>
+          <p id="event-result" role="status"></p>
+          <ol id="event-list" class="system-events"></ol>
+        </article>
+      </section>
+      <section id="storage" aria-labelledby="storage-title">
+        <div class="section-head">
+          <div><h1 id="storage-title">Speicherzustand</h1></div>
+          <div class="action-with-help">
+            <button id="health" class="secondary" type="button" aria-describedby="smart-help">SMART prüfen</button>
+            <span id="smart-help" class="help-hint" data-help="SMART-Prüfung">Liest Gesundheitsdaten aus den Festplatten. Platten im Standby werden dabei übersprungen.</span>
+          </div>
+        </div>
+        <div id="disks" class="grid two-grid"></div>
+        <h2 class="feature-title">USB-Volumes</h2>
+        <div id="storage-usb-volumes" class="grid two-grid"><p>USB-Volumes werden geladen …</p></div>
+        <h2 class="feature-title">SMART-Verlauf und Btrfs-Scrub</h2>
+        <div id="storage-health-tools" class="feature-tools"></div>
+      </section>
+      <section id="replication" aria-labelledby="replication-title">
+        <div class="section-head">
+          <div><h1 id="replication-title">Snapshot-Replikation</h1><p>Von SATA 1 auf SATA 2</p></div>
+          <div class="action-with-help">
+            <button id="run" class="secondary" type="button" aria-describedby="replication-help">Jetzt replizieren</button>
+            <span id="replication-help" class="help-hint" data-help="Replikation">Überträgt den aktuellen Datenstand als Snapshot von SATA 1 auf SATA 2. Der eingestellte Zeitplan gilt weiter.</span>
+          </div>
+        </div>
+        <div class="grid two-grid">
+          <article class="card">
+            <h2>Zeitplan</h2>
+            <form id="schedule">
+              <label class="switch"><input id="enabled" type="checkbox"><span>Tägliche Replikation aktiv</span></label>
+              <div class="schedule-row">
+                <label>Uhrzeit <input id="time" type="time" required></label>
+                <button id="save" type="submit">Speichern</button>
+              </div>
+            </form>
+            <p>Zeitzone Europe/Berlin</p>
+            <dl><div><dt>Nächster Lauf</dt><dd id="next">…</dd></div>
+              <div><dt>Dienst</dt><dd id="job-state">…</dd></div></dl>
+          </article>
+          <article class="card">
+            <h2>Letzte Replikationsläufe</h2>
+            <ul id="generations" class="history"></ul>
+          </article>
+        </div>
+        <div id="snapshot-tools" class="feature-tools">
+          <article class="card">
+            <div class="card-head">
+              <h2>Snapshot-Browser</h2>
+              <div class="action-with-help">
+                <button id="snapshot-load" class="secondary" type="button" aria-describedby="snapshot-load-help">Snapshots laden</button>
+                <span id="snapshot-load-help" class="help-hint" data-help="Snapshots laden">Ein Snapshot ist ein gespeicherter Stand der Dateien. Beim Laden der Liste können ruhende SATA-Platten aufwachen.</span>
+              </div>
+            </div>
+            <ul id="snapshots-list" class="manage-list"></ul>
+            <div id="snapshot-browser"></div>
+          </article>
+          <div class="grid two-grid snapshot-details">
+            <article class="card">
+              <div class="label-line">
+                <h2>Aufbewahrung</h2>
+                <span class="help-hint" data-help="Snapshot-Aufbewahrung">Die automatische Aufräumroutine entfernt ältere bestätigte Snapshot-Paare. Die eingestellte Anzahl der neuesten Paare bleibt erhalten.</span>
+              </div>
+              <form id="snapshot-retention-form" class="stack-form">
+                <label class="switch"><input id="snapshot-retention-enabled" type="checkbox">Alte bestätigte Snapshot-Paare automatisch aufräumen</label>
+                <label>Neueste Snapshot-Paare behalten
+                  <input id="snapshot-retention-keep" type="number" value="30" min="1" max="3650" required>
+                </label>
+                <div class="inline-form"><button type="submit">Aufbewahrung speichern</button></div>
+              </form>
+            </article>
+            <article class="card">
+              <div class="card-head restore-head">
+                <h2>Wiederherstellungsaufträge</h2>
+                <button id="snapshot-refresh" class="secondary" type="button">Status prüfen</button>
+              </div>
+              <ul id="snapshot-jobs" class="manage-list"></ul>
+            </article>
+          </div>
+        </div>
+      </section>
+      <section id="access" aria-labelledby="access-title">
+        <div class="section-head">
+          <div><h1 id="access-title">Dateifreigaben und Zugriffsrechte</h1>
+            <p>SMB 3.1.1 verschlüsselt auf Port 445. SFTP mit SSH-Schlüssel auf Port 2222.</p></div>
+        </div>
+        <article class="card">
+          <div class="label-line"><h2>Dateidienste</h2>
+            <span class="help-hint" data-help="Dateidienste">SMB bindet Ordner als Netzlaufwerk ein. SFTP überträgt Dateien per SSH. Der Dienst, die Freigabe und das Benutzerkonto müssen für dasselbe Protokoll aktiviert sein.</span>
+          </div>
+          <form id="services-form" class="inline-form">
+            <label class="switch"><input id="service-smb" type="checkbox">SMB</label>
+            <label class="switch"><input id="service-sftp" type="checkbox">SFTP</label>
+            <button type="submit">Dienste speichern</button>
+          </form>
+          <p id="service-status"></p>
+        </article>
+        <div class="grid two-grid access-grid">
+          <article class="card">
+            <h2>Freigaben</h2>
+            <ul id="shares-list" class="manage-list"></ul>
+            <form id="share-form" class="stack-form">
+              <label>Name <input id="share-name" pattern="[A-Za-z][A-Za-z0-9_\-]{1,23}" autocapitalize="none" autocomplete="off" spellcheck="false" required></label>
+              <label>Datenträger <select id="share-source" required></select></label>
+              <div class="inline-form">
+                <label class="switch"><input id="share-smb" type="checkbox" disabled>SMB</label>
+                <label class="switch"><input id="share-sftp" type="checkbox" disabled>SFTP</label>
+              </div>
+              <div class="inline-form"><button type="submit">Freigabe speichern</button>
+                <button id="new-share" type="button" class="secondary">Neue Freigabe</button></div>
+            </form>
+          </article>
+          <article class="card">
+            <h2>Benutzer</h2>
+            <ul id="users-list" class="manage-list"></ul>
+            <form id="user-form" class="stack-form">
+              <label>Anmeldename <input id="user-name" pattern="[a-z][a-z0-9_\-]{1,23}" autocomplete="off" required></label>
+              <div class="inline-form">
+                <label class="switch"><input id="user-smb" type="checkbox" disabled>SMB</label>
+                <label class="switch"><input id="user-sftp" type="checkbox" disabled>SFTP</label>
+              </div>
+              <label>SMB-Passwort <input id="user-password" type="password" minlength="12" maxlength="128" autocomplete="new-password" disabled></label>
+              <div class="label-line"><label for="user-key">Öffentlicher SFTP-Schlüssel</label>
+                <span id="sftp-key-help" class="help-hint" data-help="SFTP-Schlüssel">Füge den öffentlichen OpenSSH-Schlüssel ein. Der private Schlüssel verbleibt auf dem Client.</span>
+              </div>
+              <textarea id="user-key" rows="2" maxlength="4096" spellcheck="false" aria-describedby="sftp-key-help" disabled></textarea>
+              <fieldset><legend>Rechte je Freigabe</legend>
+                <span class="help-hint" data-help="Freigaberechte">Lesen erlaubt das Öffnen und Kopieren von Dateien. Lesen und schreiben erlaubt zusätzlich Änderungen und das Löschen.</span>
+                <div id="rights-fields" class="stack-form"></div>
+              </fieldset>
+              <div class="inline-form"><button type="submit">Benutzer speichern</button>
+                <button id="new-user" type="button" class="secondary">Neuer Benutzer</button></div>
+            </form>
+          </article>
+        </div>
+      </section>
+      <section id="connections" aria-labelledby="connections-title">
+        <div class="section-head">
+          <div><h1 id="connections-title">Verbindungen</h1><p>SMB- und SFTP-Sitzungen sowie erlaubte Quellnetze.</p></div>
+        </div>
+        <div id="sessions-tools" class="feature-tools"></div>
+      </section>
+      <section id="usb" aria-labelledby="usb-title">
+        <div class="section-head">
+          <div><h1 id="usb-title">USB-Datenträger</h1>
+            <p>Eingebundene USB-Volumes stehen als Datenträger für Freigaben zur Auswahl.</p></div>
+          <button id="scan-usb" type="button" class="secondary">USB neu erkennen</button>
+        </div>
+        <div class="grid two-grid">
+          <article class="card">
+            <h2>Verbundene USB-Geräte</h2>
+            <ul id="usb-disks" class="manage-list"></ul>
+            <template id="usb-actions-template">
+              <details class="usb-actions">
+                <summary>Partitionen und Aktionen</summary>
+                <form class="stack-form">
+                  <label>Laufwerk oder Partition <select name="path" required></select></label>
+                  <div class="label-line"><label>Aktion</label>
+                    <span class="help-hint" data-control="action" data-help="USB-Aktionen">Btrfs und ext4 verwenden eigene Freigabeordner. Bei exFAT und NTFS umfasst eine Freigabe das gesamte Volume. Auswerfen hängt das Volume aus und schließt bei LUKS den verschlüsselten Container.</span>
+                  </div>
+                  <select name="action" required></select>
+                  <label hidden>Dateisystem <select name="filesystem">
+                    <option value="btrfs">Btrfs</option><option value="ext4">ext4</option>
+                  </select></label>
+                  <div class="stack-form usb-key-mode" hidden>
+                    <div class="label-line"><label>Schlüssel</label>
+                      <span class="help-hint" data-control="keyMode" data-help="LUKS-Schlüssel">LUKS verschlüsselt die Partition. Je nach Aktion öffnest oder schützt du das Volume mit einer eigenen Passphrase oder dem hinterlegten SMB-Schlüssel.</span>
+                    </div>
+                    <select name="keyMode"></select>
+                  </div>
+                  <label hidden>LUKS-Passphrase <input name="key" type="password" maxlength="256" autocomplete="off"></label>
+                  <label hidden>Zusätzliche LUKS-Passphrase <input name="newKey" type="password" minlength="12" maxlength="256" autocomplete="new-password"></label>
+                  <label hidden>Neue Passphrase wiederholen <input name="repeat" type="password" maxlength="256" autocomplete="new-password"></label>
+                  <label class="switch" hidden><input name="write" type="checkbox">
+                    <span>Schreibzugriff erlauben</span></label>
+                  <label class="switch" hidden><input name="autoMount" type="checkbox">
+                    <span>Beim NAS-Start und Anstecken automatisch einbinden</span></label>
+                  <div class="notice usb-confirmation" hidden>
+                    <p></p>
+                    <label>Gerätepfad zur Bestätigung <input name="confirm" type="text" autocomplete="off"></label>
+                  </div>
+                  <button type="submit">Ausführen</button>
+                  <details class="usb-report" hidden>
+                    <summary>NTFS-Prüfbericht</summary>
+                    <pre></pre>
+                  </details>
+                </form>
+              </details>
+            </template>
+            <template id="usb-power-template">
+              <form class="stack-form usb-power">
+                <label>Autosuspend-Einstellung <select name="mode">
+                  <option value="off">Aus</option><option value="auto">Automatisch</option>
+                </select></label>
+                <label>Leerlaufzeit in Sekunden <input name="delay" type="number" min="0" max="2147483.647" step="0.001" required></label>
+                <p hidden>Ohne USB-Seriennummer gilt die Einstellung bis zum Abziehen.</p>
+                <button type="submit" class="secondary">Autosuspend speichern</button>
+              </form>
+            </template>
+          </article>
+          <article class="card">
+            <h2>Registrierte USB-Volumes</h2>
+            <ul id="usb-volumes" class="manage-list"></ul>
+            <p><a href="#files">Dateien verwalten und Ordner übertragen</a></p>
+          </article>
+        </div>
+      </section>
+      <section id="files" aria-labelledby="files-title" hidden>
+        <div class="section-head">
+          <h1 id="files-title">Dateimanager</h1>
+          <button id="files-transfer-link" class="secondary" type="button">Ordnertransfer</button>
+        </div>
+        <article class="card file-workspace" aria-labelledby="files-title">
+          <div class="file-scope">
+            <div class="file-views" role="group" aria-label="Dateiansicht">
+              <button id="files-browse" class="quiet" type="button" aria-pressed="true">Dateien</button>
+              <button id="files-trash" class="quiet" type="button" aria-pressed="false">Papierkorb</button>
+            </div>
+            <label class="file-volume">Datenträger
+              <select id="files-volume"><option value="sata">SATA 1</option></select>
+            </label>
+          </div>
+          <div class="file-toolbar">
+            <div class="file-folder">
+              <nav id="files-path" aria-label="Ordnerpfad"></nav>
+              <span id="files-read-only" class="pill" hidden>Schreibgeschützt</span>
+            </div>
+            <div class="file-tools">
+              <label class="file-search">
+                <input id="files-filter" type="search" aria-label="Nach Namen filtern" placeholder="Nach Namen filtern"
+                       maxlength="255" autocomplete="off">
+              </label>
+              <button id="files-create-menu" class="file-create" type="button" aria-controls="files-create-popup"
+                      aria-expanded="false" disabled><span aria-hidden="true">+</span> Neu</button>
+            </div>
+          </div>
+          <div id="files-bulk" class="file-bulk" hidden>
+            <p id="files-selection" class="file-selection" aria-live="polite"></p>
+            <div id="files-actions" class="file-actions" role="group" aria-label="Aktionen für die Auswahl">
+              <button id="files-download" class="secondary" type="button" disabled>Herunterladen</button>
+              <button id="files-rename" class="secondary" type="button" disabled>Umbenennen</button>
+              <button id="files-copy" class="secondary" type="button" disabled>Kopieren</button>
+              <button id="files-move" class="secondary" type="button" disabled>Verschieben</button>
+              <button id="files-delete" class="secondary file-danger" type="button" disabled>In den Papierkorb</button>
+            </div>
+            <div id="files-trash-actions" class="file-actions" role="group" aria-label="Papierkorbaktionen" hidden>
+              <button id="files-restore" class="secondary" type="button" disabled>Wiederherstellen</button>
+              <button id="files-purge" class="secondary file-danger" type="button" disabled>Endgültig löschen</button>
+            </div>
+          </div>
+          <div id="files-placement" class="file-placement" hidden>
+            <p id="files-placement-text" role="status"></p>
+            <div class="inline-form">
+              <button id="files-paste" type="button" disabled></button>
+              <button id="files-cancel-placement" class="secondary" type="button">Abbrechen</button>
+            </div>
+          </div>
+          <div id="files-progress" class="file-progress" hidden>
+            <p id="files-progress-label"></p>
+            <progress id="files-progress-bar" max="100" aria-labelledby="files-progress-label"></progress>
+          </div>
+          <p id="files-message" class="message" role="status"></p>
+          <ul id="files-errors" class="file-errors" hidden></ul>
+          <div class="table-scroll">
+            <table class="file-table">
+              <thead><tr>
+                <th scope="col"><input id="files-all" type="checkbox" aria-label="Angezeigte Einträge auswählen" disabled></th>
+                <th scope="col">Name</th>
+                <th scope="col">Größe</th>
+                <th id="files-time-heading" scope="col">Geändert</th>
+                <th scope="col" aria-label="Aktionen"></th>
+              </tr></thead>
+              <tbody id="files-entries"></tbody>
+            </table>
+          </div>
+          <p id="files-empty">Dateien werden geladen …</p>
+          <button id="files-more" class="secondary" type="button" hidden>Weitere Einträge laden</button>
+        </article>
+        <details id="transfer-panel" class="card feature-tools">
+          <summary>Ordner übertragen</summary>
+          <p id="transfer-message" class="message" role="status"></p>
+          <form id="transfer-form" class="stack-form" hidden>
+            <div class="grid two-grid transfer-settings">
+              <label>Quellspeicher<select id="transfer-source-volume" required></select></label>
+              <label>Zielspeicher<select id="transfer-target-volume" required></select></label>
+            </div>
+            <div class="grid two-grid">
+              <div id="transfer-source">
+                <h3>Quellordner</h3>
+                <p class="path"></p>
+                <button class="secondary transfer-up" type="button">Eine Ebene höher</button>
+                <ul class="manage-list" aria-label="Ordner in der Quelle"></ul>
+                <button class="secondary transfer-more" type="button" hidden>Weitere Ordner laden</button>
+              </div>
+              <div id="transfer-target">
+                <h3>Zielordner</h3>
+                <p class="path"></p>
+                <div class="inline-form">
+                  <button class="secondary transfer-up" type="button">Eine Ebene höher</button>
+                  <button id="transfer-new" class="secondary" type="button">Neuer Ordner</button>
+                </div>
+                <ul class="manage-list" aria-label="Ordner im Ziel"></ul>
+                <button class="secondary transfer-more" type="button" hidden>Weitere Ordner laden</button>
+              </div>
+            </div>
+            <label>Aktion<select id="transfer-mode" aria-describedby="transfer-mode-info">
+              <option value="copy">Kopieren</option>
+              <option value="sync">Synchronisieren</option>
+              <option value="move">Verschieben</option>
+            </select></label>
+            <p id="transfer-mode-info"></p>
+            <div class="inline-form">
+              <button id="transfer-submit" type="submit" disabled>Kopieren</button>
+              <button id="transfer-save" type="button" class="secondary" disabled>Automatischen Job einrichten</button>
+              <button id="transfer-cancel-edit" type="button" class="quiet" hidden>Bearbeitung beenden</button>
+            </div>
+          </form>
+          <p id="transfer-job" class="message" role="status" hidden></p>
+          <div id="transfer-run-controls" class="inline-form" hidden>
+            <button type="button" class="secondary" id="transfer-pause">Pausieren</button>
+            <button type="button" class="secondary" id="transfer-resume" hidden>Fortsetzen</button>
+            <button type="button" class="quiet file-danger" id="transfer-cancel-run">Abbrechen</button>
+          </div>
+        </details>
+        <details id="transfer-jobs-panel" class="card feature-tools">
+          <summary>Automatische Transferjobs</summary>
+          <p id="transfer-jobs-message" class="message" role="status"></p>
+          <ul id="transfer-jobs-list" class="manage-list"></ul>
+        </details>
+      </section>
+      <section id="cloud" aria-labelledby="cloud-title" hidden>
+        <div class="section-head">
+          <h1 id="cloud-title">Cloud-Speicher</h1>
+          <button id="cloud-add" type="button">Cloud verbinden</button>
+        </div>
+        <article class="card">
+          <p id="cloud-message" class="message" role="status"></p>
+          <ul id="cloud-connections" class="manage-list"></ul>
+          <p><a href="#files">Dateien verwalten und Ordner übertragen</a></p>
+        </article>
+      </section>
+      <p id="message" class="message" role="status" aria-live="polite"></p>
+      <footer id="checked"></footer>
+    </main>
+  </div>
+  <dialog id="cloud-dialog" class="name-dialog cloud-dialog" aria-labelledby="cloud-dialog-title">
+    <form id="cloud-form" class="stack-form">
+      <h2 id="cloud-dialog-title">Cloud verbinden</h2>
+      <label id="cloud-provider-field">Anbieter <select id="cloud-provider">
+        <option value="drive">Google Drive</option>
+        <option value="onedrive">OneDrive</option>
+        <option value="nextcloud">Nextcloud</option>
+      </select></label>
+      <div id="cloud-oauth-fields" class="stack-form">
+        <p id="cloud-oauth-reconnect" hidden>PelicanNAS verwendet die gespeicherten App-Daten. Trage hier geänderte Werte ein, etwa ein neues Client-Secret.</p>
+        <details id="cloud-oauth-guide" class="cloud-oauth-guide">
+          <summary id="cloud-oauth-guide-title">OAuth-App einrichten</summary>
+          <div class="stack-form">
+            <p>Öffne PelicanNAS unter der HTTPS-Adresse, die du für die Anmeldung verwenden willst. Registriere beim Anbieter genau die hier angezeigte Adresse einschließlich Port und Pfad. Dein Browser muss sie im Heimnetz erreichen können.</p>
+            <p id="cloud-drive-address" class="cloud-address-warning" hidden><strong>Für Google zuerst die HTTPS-Adresse einrichten.</strong> Google akzeptiert die LAN-IP als Rückleitungsadresse nicht. Verwende einen Namen unter deiner eigenen Domain, etwa <code>nas.deine-domain.de</code>. Der Name muss im Heimnetz auf PelicanNAS zeigen und zum HTTPS-Zertifikat passen. Öffne diesen Dialog anschließend unter dem neuen Namen.</p>
+            <div class="cloud-redirect-row">
+              <label>Rückleitungsadresse <input id="cloud-redirect" type="text" readonly spellcheck="false"></label>
+              <button id="cloud-copy-redirect" type="button" class="secondary">Adresse kopieren</button>
+            </div>
+            <p id="cloud-copy-status" role="status" hidden></p>
+            <div id="cloud-drive-guide">
+              <p>Du legst die OAuth-App für Google Drive in der Google Cloud Console an.</p>
+              <ol>
+                <li>Für dein eigenes Google-Konto öffnest du <a href="https://console.cloud.google.com/auth/overview/personal" target="_blank" rel="noopener noreferrer">Google Auth Platform im persönlichen Modus</a>. Melde dich mit dem Google-Konto an, dessen Drive du verbinden willst, und wähle oder erstelle ein Projekt.</li>
+                <li>Wähle <strong>Webanwendung</strong> und füge die Rückleitungsadresse oben unter <strong>Autorisierte Weiterleitungs-URIs</strong> ein. Kopiere nach dem Erstellen die <strong>Client-ID</strong> und den <strong>Clientschlüssel</strong> in die Felder unten. Google zeigt den vollständigen Schlüssel beim Erstellen an.</li>
+                <li>Aktiviere im selben Projekt die <a href="https://console.cloud.google.com/flows/enableapi?apiid=drive.googleapis.com" target="_blank" rel="noopener noreferrer">Google Drive API</a>. Klicke anschließend hier auf <strong>Bei Google anmelden</strong> und erlaube den Zugriff auf Google Drive.</li>
+              </ol>
+              <details>
+                <summary>Mehrere Google-Konten verbinden</summary>
+                <p>Richte in <a href="https://console.cloud.google.com/auth/overview" target="_blank" rel="noopener noreferrer">Google Auth Platform</a> eine App mit der passenden Zielgruppe ein. Bei <strong>Extern → Testen</strong> trägst du die gewünschten Konten als Testnutzer ein. Unter <strong>Datenzugriff</strong> füge <code>https://www.googleapis.com/auth/drive</code> hinzu. Lege unter <strong>Clients</strong> die Webanwendung an und aktiviere im selben Projekt die Drive API.</p>
+                <p>Bei Drive-Zugriff laufen die Google-Tokens externer Apps im Testmodus nach sieben Tagen ab. Der persönliche Modus ist auf das Konto beschränkt, mit dem du die App angelegt hast. <a href="https://support.google.com/cloud/answer/15544987" target="_blank" rel="noopener noreferrer">Googles Hilfe zu den Zielgruppen</a></p>
+              </details>
+            </div>
+            <div id="cloud-onedrive-guide" hidden>
+              <p>Die OAuth-App legst du in einem Microsoft-Entra-Mandanten an, in dem du Apps registrieren darfst. Für den letzten Schritt verwendest du das Microsoft-Konto, dessen OneDrive du verbinden willst.</p>
+              <ol>
+                <li>Öffne das <a href="https://entra.microsoft.com/" target="_blank" rel="noopener noreferrer">Microsoft Entra Admin Center</a> und gehe zu <strong>Entra ID → App-Registrierungen → Neue Registrierung</strong>. Als Namen kannst du <strong>PelicanNAS</strong> verwenden.</li>
+                <li>Wähle unter <strong>Unterstützte Kontotypen</strong> für ein privates OneDrive <strong>Nur persönliche Microsoft-Konten</strong>. Für das OneDrive deiner Organisation kannst du <strong>Konten nur in diesem Organisationsverzeichnis</strong> wählen. Wähle bei der Umleitungs-URI die Plattform <strong>Web</strong> und füge die Adresse oben ein.</li>
+                <li>Übernimm unter <strong>Übersicht</strong> die <strong>Anwendungs-ID (Client-ID)</strong>. Bei einer App für ein einzelnes Organisationsverzeichnis übernimm auch die <strong>Verzeichnis-ID (Mandant)</strong> und wähle unten <strong>Geschäfts- oder Schulkonto im festen Mandanten</strong>.</li>
+                <li>Gehe zu <strong>API-Berechtigungen → Berechtigung hinzufügen → Microsoft Graph → Delegierte Berechtigungen</strong> und füge <code>Files.ReadWrite</code> und <code>offline_access</code> hinzu.</li>
+                <li>Erstelle unter <strong>Zertifikate und Geheimnisse → Geheime Clientschlüssel</strong> einen Clientschlüssel. Kopiere den einmalig angezeigten <strong>Wert</strong> als Client-Secret in das Feld unten. Klicke anschließend auf <strong>Bei Microsoft anmelden</strong>.</li>
+              </ol>
+              <p>Bei <code>AADSTS700016</code> prüfe, ob die App in dem richtigen Verzeichnis geöffnet ist und die eingetragene Client-ID aus <strong>Anwendungs-ID (Client-ID)</strong> stammt. Für ein privates OneDrive wähle bei der Anmeldung dein persönliches Microsoft-Konto.</p>
+              <p><a href="https://learn.microsoft.com/de-de/graph/auth-register-app-v2" target="_blank" rel="noopener noreferrer">Microsofts Anleitung zu App-Registrierung und Mandanten</a></p>
+            </div>
+            <p>Wenn Google <code>redirect_uri_mismatch</code> oder Microsoft <code>AADSTS50011</code> meldet, vergleiche die Adresse oben mit der Rückleitungsadresse deiner App.</p>
+          </div>
+        </details>
+        <div id="cloud-microsoft-fields" class="stack-form" hidden>
+          <label>Microsoft-Anmeldung <select id="cloud-microsoft-account">
+            <option value="consumers">Persönliches Microsoft-Konto</option>
+            <option value="tenant">Geschäfts- oder Schulkonto im festen Mandanten</option>
+            <option value="common">App für mehrere Mandanten</option>
+          </select></label>
+          <label id="cloud-microsoft-tenant-field" hidden>Verzeichnis-ID (Mandant)
+            <input id="cloud-microsoft-tenant" type="text" spellcheck="false" maxlength="36">
+          </label>
+        </div>
+        <label>OAuth-Client-ID <input id="cloud-client-id" maxlength="1024" spellcheck="false"></label>
+        <label>OAuth-Client-Secret <input id="cloud-client-secret" type="password" maxlength="1024" autocomplete="off"></label>
+      </div>
+      <div id="cloud-settings-fields" class="stack-form">
+        <label>Anzeigename <input id="cloud-label" maxlength="80"></label>
+        <div class="inline-form">
+          <label>Startordner <input id="cloud-root" maxlength="2048" placeholder="Oberster Ordner"></label>
+          <button id="cloud-choose-root" type="button" class="secondary" hidden>Ordner wählen</button>
+        </div>
+        <label class="inline-form"><input id="cloud-read-only" type="checkbox"> Schreibgeschützt</label>
+      </div>
+      <div id="cloud-nextcloud-fields" class="stack-form" hidden>
+        <label>HTTPS-WebDAV-Adresse <input id="cloud-url" type="url" maxlength="2048" placeholder="https://cloud.example.org/remote.php/dav/files/name/"></label>
+        <label>Benutzername <input id="cloud-username" maxlength="256"></label>
+        <label>App-Passwort <input id="cloud-password" type="password" autocomplete="off" maxlength="1024"></label>
+      </div>
+      <p id="cloud-form-error" class="message error" role="alert"></p>
+      <div class="inline-form">
+        <button id="cloud-submit" type="submit">Verbinden</button>
+        <button id="cloud-cancel" class="quiet" type="button">Abbrechen</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="cloud-root-dialog" class="name-dialog" aria-labelledby="cloud-root-title">
+    <div class="stack-form">
+      <h2 id="cloud-root-title">Startordner auswählen</h2>
+      <p class="path" id="cloud-root-path"></p>
+      <button id="cloud-root-up" type="button" class="secondary">Eine Ebene höher</button>
+      <ul class="manage-list" id="cloud-root-list"></ul>
+      <button id="cloud-root-more" type="button" class="secondary" hidden>Weitere Ordner laden</button>
+      <p class="message error" role="alert" id="cloud-root-error"></p>
+      <div class="inline-form">
+        <button id="cloud-root-select" type="button">Diesen Ordner wählen</button>
+        <button id="cloud-root-cancel" type="button" class="quiet">Abbrechen</button>
+      </div>
+    </div>
+  </dialog>
+  <dialog id="transfer-schedule-dialog" class="name-dialog" aria-labelledby="transfer-schedule-title">
+    <form id="transfer-schedule-form" class="stack-form">
+      <h2 id="transfer-schedule-title">Automatischen Transferjob einrichten</h2>
+      <p id="transfer-schedule-summary"></p>
+      <label>Jobname <input id="transfer-job-name" maxlength="80" required></label>
+      <label>Zeitplan <select id="transfer-frequency">
+        <option value="daily">Täglich</option>
+        <option value="weekly">Wöchentlich</option>
+        <option value="none">Ohne Zeitplan</option>
+      </select></label>
+      <label id="transfer-weekday-field">Wochentag <select id="transfer-weekday">
+        <option value="0">Montag</option><option value="1">Dienstag</option>
+        <option value="2">Mittwoch</option><option value="3">Donnerstag</option>
+        <option value="4">Freitag</option><option value="5">Samstag</option>
+        <option value="6">Sonntag</option>
+      </select></label>
+      <label id="transfer-time-field">Uhrzeit (Europe/Berlin) <input id="transfer-time" type="time" value="03:00"></label>
+      <label class="inline-form" id="transfer-on-usb-field"><input id="transfer-on-usb" type="checkbox"> Nach automatischem USB-Einhängen starten</label>
+      <label class="inline-form"><input id="transfer-enabled" type="checkbox" checked> Automatik aktiv</label>
+      <p id="transfer-schedule-error" class="message error" role="alert"></p>
+      <div class="inline-form">
+        <button id="transfer-schedule-submit" type="submit">Job speichern</button>
+        <button id="transfer-schedule-cancel" class="quiet" type="button">Abbrechen</button>
+      </div>
+    </form>
+  </dialog>
+  <form id="logout-form" action="/logout" method="post"></form>
+  <input id="files-input" type="file" multiple hidden>
+  <div id="files-create-popup" class="file-popup" role="group" aria-label="Neu" hidden>
+    <button id="files-upload" class="quiet" type="button">Dateien hochladen</button>
+    <button id="files-new" class="quiet" type="button">Neuer Ordner</button>
+  </div>
+  <div id="files-row-popup" class="file-popup" role="group" aria-label="Dateiaktionen" hidden></div>
+  <dialog id="files-dialog" class="name-dialog" aria-labelledby="files-dialog-title">
+    <form id="files-name-form" class="stack-form" method="dialog">
+      <h2 id="files-dialog-title"></h2>
+      <label>Name<input id="files-name" maxlength="255" required autofocus></label>
+      <p id="files-name-error" class="message error" role="status"></p>
+      <div class="inline-form">
+        <button id="files-name-cancel" class="secondary" type="button">Abbrechen</button>
+        <button id="files-name-submit" type="submit">Speichern</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="transfer-folder-dialog" class="name-dialog" aria-labelledby="transfer-folder-title">
+    <form id="transfer-folder-form" class="stack-form" method="dialog">
+      <h2 id="transfer-folder-title">Neuer Ordner</h2>
+      <label>Ordnername<input id="transfer-folder-name" maxlength="255" required autofocus></label>
+      <p id="transfer-folder-error" class="message error" role="status"></p>
+      <div class="inline-form">
+        <button id="transfer-folder-cancel" class="secondary" type="button">Abbrechen</button>
+        <button type="submit">Ordner anlegen</button>
+      </div>
+    </form>
+  </dialog>
+  <template id="disk-card">
+    <article class="card disk">
+      <div class="card-head"><h2 data-field="name"></h2><span data-field="mode" class="pill"></span></div>
+      <p class="path" data-field="mount"></p>
+      <div class="meter-label"><span>Kapazität</span><span data-field="space">…</span></div>
+      <meter min="0" max="100" value="0" aria-label="Datenträger belegt"></meter>
+      <dl><div><dt>SMART</dt><dd data-field="health">Noch keine Prüfung</dd></div>
+        <div><dt>Temperatur</dt><dd data-field="temp">…</dd></div>
+        <div><dt>Ausstehende Sektoren</dt><dd data-field="pending">…</dd></div>
+        <div><dt>Nicht korrigierbare Sektoren</dt><dd data-field="uncorrectable">…</dd></div></dl>
+      <p data-field="checked"></p>
+      <details class="smart-details">
+        <summary data-field="smart-summary">SMART-Attribute</summary>
+        <p data-field="smart-note"></p>
+        <ul class="smart-attributes" data-field="smart-attributes" role="list"></ul>
+      </details>
+    </article>
+  </template>
+</body>
+</html>

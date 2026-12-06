@@ -1,0 +1,12 @@
+[Unit]
+Description=Btrfs-Snapshot von PelicanNAS auf SATA 2 replizieren
+Wants=pelican-unlock@data.service pelican-unlock@replica.service
+After=pelican-unlock@data.service pelican-unlock@replica.service srv-pelican-data.mount srv-pelican-replica.mount
+StartLimitIntervalSec=1h
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/pelican-replicate
+Restart=on-failure
+RestartSec=10min

@@ -1,0 +1,9 @@
+[Unit]
+Description=PelicanNAS-Btrfs-Scrub nach Zeitplan
+
+[Timer]
+OnCalendar=Sun *-*-* 04:00:00 Europe/Berlin
+Persistent=true
+
+[Install]
+WantedBy=timers.target

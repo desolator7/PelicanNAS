@@ -1,0 +1,13 @@
+[Unit]
+Description=PelicanNAS USB boot status
+After=network.target systemd-user-sessions.service
+
+[Service]
+DynamicUser=yes
+ExecStart=/usr/local/lib/pelican-usb/busybox httpd -f -p 8080 -h /usr/local/share/pelican-usb
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+role=${1:-}
+case "$role" in
+    data|replica) ;;
+    *) printf 'Unbekannte Speicherrolle: %s\n' "$role" >&2; exit 2 ;;
+esac
+
+uuid_pattern='^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+read -r luks_uuid btrfs_uuid < "/etc/pelicannas/storage/$role"
+[[ "$luks_uuid" =~ $uuid_pattern && "$btrfs_uuid" =~ $uuid_pattern ]]
+device="/dev/disk/by-uuid/$luks_uuid"
+name="pelican-$role"
+mapper="/dev/mapper/$name"
+directory="/srv/pelican/$role"
+
+[[ -b "$device" ]]
+if [[ ! -b "$mapper" ]]; then
+    /usr/local/sbin/pelican-smb-key fetch "$role" | cryptsetup open --type luks2 --key-file - "$device" "$name"
+fi
+backing=$(cryptsetup status "$name" | awk '$1 == "device:" {print $2}')
+[[ -n "$backing" && $(readlink -f "$backing") == "$(readlink -f "$device")" ]]
+[[ $(blkid -p -s TYPE -o value "$mapper") == btrfs && $(blkid -p -s UUID -o value "$mapper") == "$btrfs_uuid" ]]
+if ! mountpoint -q "$directory"; then
+    mount -- "$directory"
+fi
+[[ $(findmnt --mountpoint "$directory" -nro UUID) == "$btrfs_uuid" ]]

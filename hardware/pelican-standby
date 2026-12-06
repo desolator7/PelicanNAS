@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export LC_ALL=C
+
+[[ $(tr -d '\000' < /sys/firmware/devicetree/base/model) == 'WD My Cloud Home Duo' ]]
+default_idle_seconds=${1:-1800}
+[[ "$default_idle_seconds" =~ ^[1-9][0-9]{1,5}$ ]]
+config=/etc/pelicannas/power.conf
+sata_disk() {
+    local uuid btrfs_uuid parent partition type
+    read -r uuid btrfs_uuid 2>/dev/null < "/etc/pelicannas/storage/$1" || return 1
+    [[ "$uuid" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || return 1
+    partition="/dev/disk/by-uuid/$uuid"
+    [[ -b "$partition" ]] || return 1
+    read -r parent type <<< "$(lsblk -dnro PKNAME,TYPE -- "$partition")"
+    [[ "$type" == part && "$parent" =~ ^[[:alnum:]_-]+$ ]] || return 1
+    [[ $(lsblk -dnro TYPE,TRAN -- "/dev/$parent") == 'disk sata' ]] || return 1
+    printf '/dev/%s\n' "$parent"
+}
+declare -A seen last_io last_check disks
+
+sample() {
+    local path=$1 disk statfile signature mode
+    local -a stats
+    if [[ ! -b "$path" ]]; then
+        unset 'seen[$path]' 'last_io[$path]' 'last_check[$path]'
+        return
+    fi
+    disk=$(readlink -f "$path")
+    statfile="/sys/class/block/${disk##*/}/stat"
+    read -ra stats < "$statfile"
+    signature="${stats[0]}:${stats[4]}:${stats[11]}:${stats[15]}"
+    if [[ ! -v 'seen[$path]' ]]; then
+        timeout --kill-after=2s 10s hdparm -S 0 "$path" >/dev/null
+        last_io[$path]=$SECONDS
+    fi
+    if [[ "$signature" != "${seen[$path]:-}" ]] || ((stats[8] != 0)); then
+        seen[$path]=$signature
+        last_io[$path]=$SECONDS
+        return
+    fi
+
+    (( idle_seconds > 0 && SECONDS - last_io[$path] >= idle_seconds &&
+       SECONDS - ${last_check[$path]:--60} >= 60 )) || return 0
+    last_check[$path]=$SECONDS
+    if ! mode=$(timeout --kill-after=2s 10s hdparm -C "$path" | awk '/drive state is:/ {print $NF}'); then
+        printf 'ATA-Leistungszustand für %s nicht lesbar.\n' "${path##*/}" >&2
+        return 0
+    fi
+    [[ "$mode" == active/idle ]] || return 0
+
+    read -ra stats < "$statfile"
+    if [[ "$signature" == "${stats[0]}:${stats[4]}:${stats[11]}:${stats[15]}" ]] && ((stats[8] == 0)); then
+        timeout --kill-after=2s 10s hdparm -y "$path" >/dev/null
+        printf 'Standby für %s nach %s Sekunden ohne I/O.\n' "${path##*/}" "$((SECONDS - last_io[$path]))"
+    fi
+}
+
+previous_idle_seconds=
+while :; do
+    idle_seconds=$default_idle_seconds
+    if [[ $# == 0 && -r "$config" ]]; then
+        while IFS='=' read -r key value; do
+            if [[ "$key" == SATA_STANDBY_MINUTES && "$value" =~ ^(0|5|10|15|30|60|120|240)$ ]]; then
+                idle_seconds=$((value * 60))
+            fi
+        done < "$config"
+    fi
+    if [[ "$idle_seconds" != "$previous_idle_seconds" ]]; then
+        printf 'Standby-Schwelle pro SATA-Platte: %s Sekunden (0 = aus).\n' "$idle_seconds"
+        previous_idle_seconds=$idle_seconds
+    fi
+    for role in data replica; do
+        path=$(sata_disk "$role") || path=
+        previous=${disks[$role]:-}
+        if [[ -n "$previous" && "$previous" != "$path" ]]; then
+            unset 'seen[$previous]' 'last_io[$previous]' 'last_check[$previous]'
+        fi
+        disks[$role]=$path
+        if [[ -n "$path" ]]; then sample "$path"; fi
+    done
+    sleep 10
+done

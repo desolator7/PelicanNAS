@@ -1,0 +1,12 @@
+[Unit]
+Description=PelicanNAS-Datenträger %i über SMB entsperren
+After=network.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/pelican-storage-unlock %i
+Restart=on-failure
+RestartSec=45s
+TimeoutStartSec=40s
+UMask=0077

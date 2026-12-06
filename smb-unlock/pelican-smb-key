@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+set +x
+set -euo pipefail
+umask 077
+
+config=/etc/pelicannas/smb-unlock
+if [[ ${1:-} =~ ^(configure|discover|check|fetch)$ ]]; then
+    if [[ ! -r "$config/host" ]]; then
+        printf '%s\n' "SMB-Server in $config/host hinterlegen." >&2
+        exit 2
+    fi
+    host=$(<"$config/host")
+    if [[ ! "$host" =~ ^[[:alnum:]]([[:alnum:].-]*[[:alnum:]])?$ ]]; then
+        printf '%s\n' 'Ungültiger SMB-Hostname oder IPv4-Adresse.' >&2
+        exit 2
+    fi
+fi
+
+exec 9>"$config/credentials.lock"
+
+smb_client() {
+    local auth=$1
+    shift
+    timeout --kill-after=2s 12s smbclient --authentication-file="$auth" \
+        --use-kerberos=off --client-protection=sign --option='client min protocol=SMB2_02' \
+        --timeout=5 "$@"
+}
+
+smb() {
+    local share=$1 auth=$2 folder=$3 command=$4
+    local directory=()
+    [[ -z "$folder" ]] || directory=(--directory="$folder")
+    smb_client "$auth" "//$host/$share" "${directory[@]}" --command="$command"
+}
+
+case ${1:-} in
+    configure|discover)
+        flock 9
+        IFS= read -r -d '' share
+        IFS= read -r -d '' folder
+        IFS= read -r -d '' username
+        IFS= read -r -d '' password
+        [[ "$share" != *[/\\]* && -n "$username" && -n "$password" ]]
+        temporary=$(mktemp -d "$config/.setup.XXXXXX")
+        trap 'for file in "$temporary/credentials" "$temporary/share" "$temporary/directory" "$temporary/result"; do if [[ -f "$file" ]]; then unlink "$file"; fi; done; rmdir "$temporary"' EXIT
+        printf 'username = %s\npassword = %s\n' "$username" "$password" > "$temporary/credentials"
+        unset password
+        if [[ $1 == discover ]]; then
+            if [[ -n "$share" ]]; then
+                smb "$share" "$temporary/credentials" "$folder" 'ls'
+            else
+                if ! smb_client "$temporary/credentials" --list="$host" --grepable > "$temporary/result"; then
+                    cat "$temporary/result" >&2
+                    exit 1
+                fi
+                awk -F '|' '$1 == "Disk" {print $2; found=1} END {exit !found}' "$temporary/result" || {
+                    printf '%s\n' 'Für dieses Konto wurde keine SMB-Freigabe angezeigt.' >&2
+                    exit 1
+                }
+            fi
+            exit 0
+        fi
+        [[ -n "$share" ]]
+        printf '%s\n' "$share" > "$temporary/share"
+        printf '%s\n' "$folder" > "$temporary/directory"
+        if ! smb "$share" "$temporary/credentials" "$folder" 'ls' > "$temporary/result"; then
+            cat "$temporary/result" >&2
+            printf 'Anmeldung oder Ordnerzugriff auf //%s/%s fehlgeschlagen.\n' "$host" "$share" >&2
+            exit 1
+        fi
+        install -d -m 0700 -- "$config/configured"
+        mv -fT -- "$temporary/credentials" "$config/configured/credentials"
+        mv -fT -- "$temporary/share" "$config/configured/share"
+        mv -fT -- "$temporary/directory" "$config/configured/directory"
+        printf '%s\n' 'SMB-Anmeldung und Ordnerzugriff bestätigt.'
+        ;;
+    public-key)
+        age-keygen -y "$config/identity.agekey"
+        ;;
+    check)
+        flock -s 9
+        smb "$(cat "$config/configured/share")" "$config/configured/credentials" "$(cat "$config/configured/directory")" 'ls' >/dev/null
+        printf '%s\n' 'SMB-Anmeldung und Ordnerzugriff bestätigt.'
+        ;;
+    fetch)
+        flock -s 9
+        case ${2:-} in
+            probe|data|replica) envelope="pelicannas-$2.age" ;;
+            *) printf '%s\n' 'Unbekannte Schlüsseldatei.' >&2; exit 2 ;;
+        esac
+        download=$(mktemp -d /run/pelican-key.XXXXXX)
+        trap 'if [[ -f "$download/key.age" ]]; then unlink "$download/key.age"; fi; rmdir "$download"' EXIT
+        (
+            cd -- "$download"
+            smb "$(cat "$config/configured/share")" "$config/configured/credentials" "$(cat "$config/configured/directory")" "get $envelope key.age" >/dev/null
+        )
+        [[ -s "$download/key.age" ]]
+        age --decrypt -i "$config/identity.agekey" "$download/key.age"
+        ;;
+    *)
+        printf 'Aufruf: %s configure | discover | check | public-key | fetch probe|data|replica\n' "$0" >&2
+        exit 2
+        ;;
+esac

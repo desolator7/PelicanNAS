@@ -1,0 +1,11 @@
+[Unit]
+Description=PelicanNAS SFTP-Freigaben
+After=network.target ssh.service
+Requires=ssh.service
+
+[Service]
+Type=notify
+ExecStartPre=/usr/sbin/sshd -t -f /etc/pelicannas/sftp.conf
+ExecStart=/usr/sbin/sshd -D -e -f /etc/pelicannas/sftp.conf
+KillMode=control-group
+Restart=on-failure

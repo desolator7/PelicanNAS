@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+cache="$project/.work/cloud"
+result="$project/out/rootfs"
+build=20261130-2678
+asset="debian-13-generic-arm64-$build.qcow2"
+sha512=cb7b8eeebba4ba932fbae212e4753d01ea6df1886d896ce8aee90200744bae7ef9b737de117ac9c3fd89b65a1c282f0fbaf3143769d00c619390c9c3117c052f
+qemu=(qemu-system-aarch64 -machine virt,accel=tcg -cpu max -smp 2 -m 1536
+      -display none -monitor none -serial stdio -no-reboot
+      -device virtio-rng-device -netdev user,id=network -device virtio-net-pci,netdev=network,romfile=)
+
+mkdir -p "$cache" "$result"
+exec 9>"$cache/rootfs.lock"
+flock 9
+stage=$(mktemp -d "$cache/rootfs.XXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+
+if [[ ! -f "$cache/$asset" ]]; then
+    curl -fsSL --retry 2 -o "$stage/$asset" "https://cloud.debian.org/images/cloud/trixie/$build/$asset"
+    printf '%s  %s\n' "$sha512" "$stage/$asset" | sha512sum -c
+    mv -- "$stage/$asset" "$cache/$asset"
+fi
+printf '%s  %s\n' "$sha512" "$cache/$asset" | sha512sum -c
+qemu-img create -q -f qcow2 -F qcow2 -b "$cache/$asset" "$stage/builder.qcow2"
+
+mkdir -p "$stage/seed" "$stage/shared"
+{
+    printf '#cloud-config\nwrite_files:\n'
+    printf '  - path: /usr/local/sbin/pelican-build-rootfs\n    permissions: "0755"\n    encoding: b64\n'
+    printf '    content: %s\n' "$(base64 -w0 "$project/rootfs/build-in-guest")"
+    printf 'runcmd:\n  - [/usr/local/sbin/pelican-build-rootfs]\n'
+    printf 'power_state:\n  mode: poweroff\n  delay: now\n'
+} > "$stage/seed/user-data"
+printf 'instance-id: pelicannas-rootfs-builder\nlocal-hostname: pelican-builder\n' > "$stage/seed/meta-data"
+xorriso -as mkisofs -quiet -volid cidata -J -R -output "$stage/seed.iso" "$stage/seed"
+
+builder_log="$result/builder.log"
+timeout --kill-after=10s 25m "${qemu[@]}" \
+    -bios /usr/share/qemu-efi-aarch64/QEMU_EFI.fd \
+    -drive "if=virtio,format=qcow2,file=$stage/builder.qcow2" \
+    -drive "if=virtio,format=raw,readonly=on,file=$stage/seed.iso" \
+    -virtfs "local,path=$stage/shared,security_model=none,mount_tag=pelican-build" \
+    > "$builder_log" 2>&1
+grep -Fq 'PelicanNAS rootfs ready' "$builder_log"
+
+boot_log="$result/boot.log"
+"${qemu[@]}" -kernel "$stage/shared/test-vmlinuz" -initrd "$stage/shared/test-initrd.img" \
+    -append 'root=/dev/vda rw console=ttyAMA0 systemd.unit=multi-user.target' \
+    -drive "if=virtio,format=raw,file=$stage/shared/test-rootfs.ext4" > "$boot_log" 2>&1 &
+guest=$!
+trap 'kill "$guest" 2>/dev/null || true; wait "$guest" 2>/dev/null || true; rm -rf -- "$stage"' EXIT
+for (( check=0; check<150; check++ )); do
+    if grep -Fq 'pelicannas login:' "$boot_log"; then
+        break
+    fi
+    if ! kill -0 "$guest" 2>/dev/null; then
+        break
+    fi
+    sleep 2
+done
+grep -Fq 'pelicannas login:' "$boot_log"
+kill "$guest"
+wait "$guest" || true
+trap 'rm -rf -- "$stage"' EXIT
+
+mv -- "$stage/shared/debian-13-arm64.tar.xz" "$stage/shared/debian-13-arm64.packages" "$result/"
+(
+    cd -- "$result"
+    sha256sum debian-13-arm64.tar.xz debian-13-arm64.packages > SHA256SUMS
+    sha256sum -c SHA256SUMS
+)

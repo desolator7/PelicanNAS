@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+set +x
+set -euo pipefail
+umask 077
+
+if [[ $# != 4 || $1 != --erase ]]; then
+    printf 'Aufruf: %s --erase Arbeitsverzeichnis Daten-ATA-Pfad Replikations-ATA-Pfad\n' "$0" >&2
+    exit 2
+fi
+stage=$2
+[[ "$stage" =~ ^/run/pelican-sata-install\.[[:alnum:]]+$ && -d "$stage" ]]
+exec 9>/run/pelican-sata-install.lock
+flock -n 9
+[[ $(findmnt -rn -o SOURCE /) == /dev/mmcblk0p5 ]]
+[[ $(tr -d '\000' < /sys/firmware/devicetree/base/model) == 'WD My Cloud Home Duo' ]]
+
+declare -A by_id=( [data]="$3" [replica]="$4" )
+declare -A label=( [data]=PELICAN-DATA [replica]=PELICAN-REPLICA )
+declare -A disk
+roles=(data replica)
+pbkdf=(--pbkdf argon2id --pbkdf-memory 131072 --pbkdf-parallel 2 --iter-time 1500)
+linux_luks=ca7d7ccb-63ed-4c53-861c-1742536059cc
+
+cleanup() {
+    local role file
+    for role in "${roles[@]}"; do
+        for file in "$stage/$role.network" "$stage/$role.recovery"; do
+            if [[ -f "$file" ]]; then unlink "$file"; fi
+        done
+    done
+    if [[ -f "$stage/test.luks" ]]; then unlink "$stage/test.luks"; fi
+}
+trap cleanup EXIT
+
+check_disk() {
+    local role=$1 dev=${disk[$1]}
+    [[ -b "$dev" && $(readlink -f "${by_id[$role]}") == "$dev" ]]
+    [[ $(lsblk -dnro TYPE,TRAN "$dev") == 'disk sata' && $(blockdev --getro "$dev") == 0 ]]
+    local mounts
+    mounts=$(lsblk -nr -o MOUNTPOINTS "$dev")
+    [[ -z ${mounts//[[:space:]]/} ]]
+    local node nodes
+    nodes=$(lsblk -nr -o KNAME "$dev")
+    while IFS= read -r node; do
+        [[ -d /sys/class/block/$node/holders ]]
+        [[ -z $(ls -A "/sys/class/block/$node/holders") ]]
+        ! grep -q "^/dev/$node[[:space:]]" /proc/swaps || return 1
+    done <<< "$nodes"
+}
+
+initialize_luks() {
+    local target=$1 role=$2
+    cryptsetup luksFormat --type luks2 --batch-mode --label "${label[$role]}" \
+        --cipher aes-xts-plain64 --key-size 512 "${pbkdf[@]}" \
+        --key-file "$stage/$role.recovery" "$target"
+    cryptsetup luksAddKey --batch-mode --key-slot 0 --new-key-slot 1 "${pbkdf[@]}" \
+        --key-file "$stage/$role.recovery" "$target" "$stage/$role.network"
+    cryptsetup open --test-passphrase --type luks2 --key-slot 0 --key-file "$stage/$role.recovery" "$target"
+    cryptsetup open --test-passphrase --type luks2 --key-slot 1 --key-file "$stage/$role.network" "$target"
+}
+
+for role in "${roles[@]}"; do
+    [[ ${by_id[$role]} =~ ^/dev/disk/by-id/ata-[[:alnum:]_.+-]+$ && -L ${by_id[$role]} ]]
+    disk[$role]=$(readlink -f "${by_id[$role]}")
+    check_disk "$role"
+done
+[[ ${disk[data]} != "${disk[replica]}" ]]
+
+for role in "${roles[@]}"; do
+    [[ ! -e /dev/mapper/pelican-$role ]]
+    [[ $(stat -c '%s' "$stage/$role.recovery") == 64 ]]
+    grep -qEx '[a-f0-9]{64}' "$stage/$role.recovery"
+    /usr/local/sbin/pelican-smb-key fetch "$role" > "$stage/$role.network"
+    [[ $(stat -c '%s' "$stage/$role.network") == 64 ]]
+    actual=$(sha256sum < "$stage/$role.network")
+    [[ "$actual" == "$(cat "$stage/$role.expected")" ]]
+done
+if grep -Eq '[[:space:]]/srv/pelican/(data|replica)[[:space:]]' /etc/fstab; then
+    printf '%s\n' 'Für mindestens einen Zielpfad existiert bereits ein fstab-Eintrag.' >&2
+    exit 1
+fi
+
+truncate -s 64M "$stage/test.luks"
+initialize_luks "$stage/test.luks" data
+unlink "$stage/test.luks"
+printf '%s\n' 'Beide SATA-Ziele, Netzwerkschlüssel und der LUKS2-Rückweg im Testvolumen geprüft.'
+
+install -d -m 0700 /etc/pelicannas/storage
+install -d -m 0755 /srv/pelican
+cp -a -- /etc/fstab "$stage/fstab.before"
+cp -a -- "$stage/fstab.before" "$stage/fstab.new"
+printf '\n# PelicanNAS data disks\n' >> "$stage/fstab.new"
+
+for role in "${roles[@]}"; do
+    check_disk "$role"
+    dev=${disk[$role]}
+    printf 'SATA-Rolle %s auf %s einrichten.\n' "$role" "$dev"
+    partitions=$(lsblk -lnpro PATH,TYPE "$dev")
+    while read -r path type; do
+        if [[ "$type" == part ]]; then wipefs --all -- "$path"; fi
+    done <<< "$partitions"
+    printf 'label: gpt\nunit: sectors\n\ntype=%s, name="%s"\n' "$linux_luks" "${label[$role]}" |
+        sfdisk --lock=yes --wipe=always --wipe-partitions=always "$dev"
+    udevadm settle
+    sfdisk --verify "$dev"
+    part="${by_id[$role]}-part1"
+    [[ -b "$part" && ! -e ${by_id[$role]}-part2 ]]
+    [[ $(lsblk -dnro PARTLABEL "$part") == "${label[$role]}" ]]
+    [[ $(lsblk -dnro PKNAME "$part") == "${dev##*/}" ]]
+
+    initialize_luks "$part" "$role"
+    luks_uuid=$(cryptsetup luksUUID "$part")
+    cryptsetup luksHeaderBackup "$part" --header-backup-file "$stage/$role.luks-header"
+    udevadm settle
+    [[ $(readlink -f "/dev/disk/by-uuid/$luks_uuid") == "$(readlink -f "$part")" ]]
+    name="pelican-$role"
+    cryptsetup open --type luks2 --key-slot 1 --key-file "$stage/$role.network" "$part" "$name"
+    mkfs.btrfs -q -L "${label[$role]}" "/dev/mapper/$name"
+    btrfs_uuid=$(blkid -p -s UUID -o value "/dev/mapper/$name")
+
+    printf '%s %s\n' "$luks_uuid" "$btrfs_uuid" > "/etc/pelicannas/storage/$role"
+    install -d -m 0700 "/srv/pelican/$role"
+    printf 'UUID=%s /srv/pelican/%s btrfs noauto,nofail,noatime 0 0\n' "$btrfs_uuid" "$role" >> "$stage/fstab.new"
+    printf '%s %s %s\n' "$role" "$luks_uuid" "$btrfs_uuid" | tee -a "$stage/volumes.txt"
+done
+
+findmnt --verify --tab-file "$stage/fstab.new"
+cmp -s /etc/fstab "$stage/fstab.before"
+install -m 0644 "$stage/fstab.new" /etc/fstab.pelican-new
+mv -fT /etc/fstab.pelican-new /etc/fstab
+systemctl daemon-reload
+for role in "${roles[@]}"; do
+    cryptsetup close "pelican-$role"
+    systemctl start "pelican-unlock@$role.service"
+    findmnt --mountpoint "/srv/pelican/$role" -no SOURCE,FSTYPE,OPTIONS
+done
+printf '%s\n' 'Beide LUKS2-Datenträger über SMB geöffnet und als separate Btrfs-Dateisysteme eingehängt.' > "$stage/complete"
+cat "$stage/complete"

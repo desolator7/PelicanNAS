@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export LC_ALL=C
+
+[[ $(tr -d '\000' < /sys/firmware/devicetree/base/model) == 'WD My Cloud Home Duo' ]]
+pwm= tach= soc=
+for sensor in /sys/class/hwmon/hwmon*; do
+    [[ -r "$sensor/name" ]] || continue
+    case $(<"$sensor/name") in
+        pwmfan) pwm="$sensor/pwm1" ;;
+        rtd129x_fan) tach="$sensor/fan1_input" ;;
+        soc_thermal) soc="$sensor/temp1_input" ;;
+    esac
+done
+[[ -w "$pwm" ]]
+if [[ ${1:-} == --failsafe ]]; then
+    printf '255\n' > "$pwm"
+    exit 0
+fi
+[[ $# == 0 ]]
+printf '255\n' > "$pwm"
+[[ -r "$tach" && -r "$soc" ]]
+trap 'printf "255\n" > "$pwm"' EXIT
+trap 'exit 0' TERM INT
+
+sata_disk() {
+    local uuid btrfs_uuid parent partition type
+    read -r uuid btrfs_uuid 2>/dev/null < "/etc/pelicannas/storage/$1" || return 1
+    [[ "$uuid" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || return 1
+    partition="/dev/disk/by-uuid/$uuid"
+    [[ -b "$partition" ]] || return 1
+    read -r parent type <<< "$(lsblk -dnro PKNAME,TYPE -- "$partition")"
+    [[ "$type" == part && "$parent" =~ ^[[:alnum:]_-]+$ ]] || return 1
+    [[ $(lsblk -dnro TYPE,TRAN -- "/dev/$parent") == 'disk sata' ]] || return 1
+    printf '/dev/%s\n' "$parent"
+}
+declare -A disk_temp disk_failed last_check last_io
+config=/etc/pelicannas/power.conf
+
+sample_disk() {
+    local role=$1 path=$2 disk statfile read_sectors written_sectors io previous last output rc=0
+    if [[ ! -b "$path" ]]; then
+        disk_temp[$role]=0
+        disk_failed[$role]=0
+        unset 'last_io[$role]' 'last_check[$role]'
+        return
+    fi
+    disk=$(readlink -f "$path")
+    statfile="/sys/class/block/${disk##*/}/stat"
+    read -r _ _ read_sectors _ _ _ written_sectors _ < "$statfile"
+    io="$path:$read_sectors:$written_sectors"
+    previous=${last_io[$role]:-}
+    last=${last_check[$role]:--2100}
+    # Refresh a formerly sleeping disk as soon as it sees block I/O.
+    if [[ "$io" == "$previous" ]] || (( ${disk_temp[$role]:-0} != 0 )); then
+        (( SECONDS - last >= 60 )) || return 0
+    fi
+
+    # Keep disk temperatures current when running below the standard curve.
+    if [[ "$profile" != quiet && "$profile" != extreme && "$io" == "$previous" ]] && (( SECONDS - last < 2100 )); then
+        return 0
+    fi
+    last_check[$role]=$SECONDS
+    last_io[$role]=$io
+    output=$(timeout --kill-after=1s 5s smartctl -d ata -n standby,3,5 -A "$path" 2>&1) || rc=$?
+    if (( rc == 3 )) && [[ "$output" == *'Device is in STANDBY mode'* || "$output" == *'Device is in SLEEP mode'* ]]; then
+        disk_temp[$role]=0
+        disk_failed[$role]=0
+        return
+    fi
+
+    local temp
+    temp=$(awk '$1 == 194 && $10 ~ /^[1-9][0-9]?$/ {print $10; exit}' <<< "$output")
+    if [[ -z "$temp" ]] || (( temp < 5 || temp > 85 )); then
+        printf 'Kein gültiger SMART-Temperaturwert für %s (Status %s).\n' "${path##*/}" "$rc" >&2
+        disk_failed[$role]=1
+        return
+    fi
+    disk_temp[$role]=$((temp * 1000))
+    disk_failed[$role]=0
+}
+
+current=255
+cool_samples=0
+previous_profile=
+low_speed_failed=0
+systemd-notify --ready --status='Temperaturregelung gestartet'
+while :; do
+    profile=balanced
+    if [[ -r "$config" ]]; then
+        while IFS='=' read -r key value; do
+            if [[ "$key" == FAN_PROFILE && "$value" =~ ^(balanced|cool|quiet|extreme)$ ]]; then
+                profile=$value
+            fi
+        done < "$config"
+    fi
+    if [[ "$profile" != "$previous_profile" ]]; then
+        low_speed_failed=0
+        cool_samples=0
+        previous_profile=$profile
+    fi
+    for role in data replica; do
+        path=$(sata_disk "$role") || path=
+        sample_disk "$role" "$path"
+    done
+    cpu=$(<"$soc")
+    rpm=$(<"$tach")
+    first=${disk_temp[data]:-0}
+    second=${disk_temp[replica]:-0}
+    if (( first > second )); then hottest=$first; else hottest=$second; fi
+    goal=255
+    if (( current < 96 )) && { [[ ! "$rpm" =~ ^[0-9]{1,5}$ ]] || (( rpm < 800 )); }; then
+        low_speed_failed=1
+        printf 'Lüfterdrehzahl unter Mindestwert bei PWM %s (%s U/min). Wechsel auf Standard-Kennlinie.\n' "$current" "$rpm" >&2
+    fi
+    if [[ "$cpu" =~ ^[0-9]{4,6}$ && "$rpm" =~ ^[0-9]{1,5}$ ]] &&
+        (( cpu >= 5000 && cpu < 65000 && rpm >= 800 && hottest < 45000 &&
+           ! ${disk_failed[data]:-0} && ! ${disk_failed[replica]:-0} )); then
+        if [[ "$profile" == cool ]]; then
+            if (( cpu >= 50000 || hottest >= 37000 )); then goal=192
+            else goal=128
+            fi
+        elif [[ "$profile" == extreme ]] && (( ! low_speed_failed )); then
+            if (( cpu > 60000 )); then
+                goal=192
+            elif (( cpu > 55000 )); then
+                goal=128
+            elif (( cpu > 50000 )); then
+                goal=96
+            elif (( cpu > 45000 )); then
+                goal=64
+            else
+                goal=48
+            fi
+
+            if (( hottest >= 40000 )); then
+                disk_goal=192
+            elif (( hottest >= 35000 )); then
+                disk_goal=128
+            elif (( hottest >= 30000 && (current != 48 || hottest >= 32000) )); then
+                disk_goal=64
+            else
+                disk_goal=48
+            fi
+            if (( disk_goal > goal )); then goal=$disk_goal; fi
+        elif (( cpu >= 55000 || hottest >= 40000 )); then
+            goal=192
+        elif (( cpu >= 45000 || hottest >= 35000 )); then
+            goal=128
+        else
+            goal=96
+            if [[ "$profile" == quiet ]] && (( ! low_speed_failed )); then
+                goal=64
+            fi
+        fi
+    fi
+
+    if (( goal >= current )); then
+        cool_samples=0
+    else
+        cool_samples=$((cool_samples + 1))
+        if (( cool_samples < 3 )); then goal=$current; fi
+    fi
+    if (( goal != current )); then
+        current=$goal
+        cool_samples=0
+        printf 'PWM=%s, SoC=%s m°C, SATA 1=%s m°C, SATA 2=%s m°C, Lüfter=%s RPM, Profil=%s\n' \
+            "$current" "$cpu" "$first" "$second" "$rpm" "$profile"
+    fi
+    if [[ $(<"$pwm") != "$current" ]]; then printf '%s\n' "$current" > "$pwm"; fi
+    systemd-notify WATCHDOG=1 --status="Profil $profile, PWM $current, SoC $cpu m°C, SATA $first/$second m°C, Lüfter $rpm RPM"
+    sleep 10
+done

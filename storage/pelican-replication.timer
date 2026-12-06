@@ -1,0 +1,9 @@
+[Unit]
+Description=PelicanNAS-Snapshots täglich um 03:00 Uhr Ortszeit replizieren
+
+[Timer]
+OnCalendar=*-*-* 03:00:00 Europe/Berlin
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,13 @@
+[Unit]
+Description=PelicanNAS-Dateifreigaben wiederherstellen
+After=network.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/pelican-web/access.py
+RemainAfterExit=yes
+Restart=on-failure
+RestartSec=45s
+TimeoutStartSec=90s
+UMask=0077

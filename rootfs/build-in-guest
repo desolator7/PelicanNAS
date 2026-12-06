@@ -1,0 +1,52 @@
+#!/bin/bash
+set -euo pipefail
+
+[[ $(dpkg --print-architecture) == arm64 ]]
+export DEBIAN_FRONTEND=noninteractive
+
+shared=/mnt/pelican-build
+mkdir -p "$shared"
+mount -t 9p -o trans=virtio,version=9p2000.L pelican-build "$shared"
+sed -i 's/^Types: deb deb-src$/Types: deb/' /etc/apt/sources.list.d/*.sources
+apt-get -o APT::Update::Error-Mode=any -o Acquire::Languages=none update
+apt-get install -y --no-install-recommends mmdebstrap
+
+target=$(mktemp -d)
+packages=systemd-sysv,systemd-resolved,udev,ca-certificates,openssh-server,rsync
+packages+=,btrfs-progs,e2fsprogs,cryptsetup,smartmontools,kmod,iproute2
+mmdebstrap --mode=root --variant=minbase --architectures=arm64     --aptopt='APT::Install-Recommends "false"' --aptopt='Acquire::Languages "none"' --include="$packages"     trixie "$target" https://deb.debian.org/debian
+
+printf 'pelicannas\n' > "$target/etc/hostname"
+printf '127.0.0.1 localhost\n127.0.1.1 pelicannas\n' > "$target/etc/hosts"
+: > "$target/etc/machine-id"
+mkdir -p "$target/var/lib/dbus" "$target/etc/systemd/network"
+ln -sf /etc/machine-id "$target/var/lib/dbus/machine-id"
+ln -sf /run/systemd/resolve/stub-resolv.conf "$target/etc/resolv.conf"
+cat > "$target/etc/systemd/network/20-pelican-wired.network" <<'NETWORK'
+[Match]
+Type=ether
+
+[Network]
+DHCP=ipv4
+NETWORK
+cat > "$target/etc/ssh/sshd_config.d/20-pelican.conf" <<'SSH'
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+SSH
+systemctl --root="$target" enable systemd-networkd.service systemd-resolved.service
+systemctl --root="$target" disable systemd-networkd-wait-online.service ssh.service ssh.socket
+find "$target/etc/ssh" -maxdepth 1 -name 'ssh_host_*_key*' -type f -delete
+
+chroot "$target" dpkg --audit
+chroot "$target" dpkg-query -W -f='${Package}\t${Version}\n' > "$shared/debian-13-arm64.packages"
+tar -C "$target" --numeric-owner --one-file-system -I 'xz -T2 -3' -cf "$shared/debian-13-arm64.tar.xz" .
+
+test_disk=$(mktemp /var/tmp/pelican-ext4.XXXXXX)
+truncate -s 768M "$test_disk"
+mkfs.ext4 -q -F -L PELICANROOT -m 0 -d "$target" "$test_disk"
+cp --sparse=always "$test_disk" "$shared/test-rootfs.ext4"
+cp "/boot/vmlinuz-$(uname -r)" "$shared/test-vmlinuz"
+cp "/boot/initrd.img-$(uname -r)" "$shared/test-initrd.img"
+sync
+printf 'PelicanNAS rootfs ready\n'

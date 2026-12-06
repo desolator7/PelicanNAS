@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+out="$project/out"
+busybox="$project/.work/linux/initramfs/bin/busybox"
+rescue_image=rescue.root.emmc.cpio.gz_pad.img
+
+case "${1:-test}" in
+    test)
+        "$project/scripts/kernel" verify
+        boot_files="$out"
+        target="$out/usb-test"
+        ;;
+    backup)
+        boot_files="$out/usb-ubuntu"
+        target="$out/usb-backup"
+        ;;
+    *) exit 2 ;;
+esac
+test -x "$busybox"
+
+stage=$(mktemp -d "$out/.usb-test.XXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+mkdir -p "$stage"/root/{bin,dev,run,www} "$stage/files"
+install -m 0755 "$busybox" "$stage/root/bin/busybox"
+install -m 0755 "$project/usb-test/init" "$stage/root/init"
+chmod 0755 "$stage/root"
+cp -- "$boot_files/emmc.uImage" "$boot_files/rescue.emmc.dtb" "$stage/files/"
+
+if [[ ${1:-test} == backup ]]; then
+    root="$stage/root"
+    arm="$stage/arm"
+    keys="$project/.work/emmc-access"
+    mkdir -p "$root"/{etc/dropbear,lib/aarch64-linux-gnu,opt/backup/usr/sbin,proc,sys} "$arm" "$stage/debs"
+    mkdir -m 0700 "$root/root" "$root/root/.ssh"
+    ln -s busybox "$root/bin/sh"
+    printf 'root:*:0:0:root:/root:/bin/sh\n' > "$root/etc/passwd"
+    printf 'root:x:0:\n' > "$root/etc/group"
+    printf '/bin/sh\n' > "$root/etc/shells"
+    printf 'passwd: files\ngroup: files\nshadow: files\n' > "$root/etc/nsswitch.conf"
+
+    (
+        cd -- "$stage/debs"
+        apt-get -o APT::Sandbox::User=root -o Acquire::https::CaInfo=/run/pelicannas-ca.pem \
+            download dropbear-bin:arm64 libc6:arm64 libcrypt1:arm64 libtomcrypt1:arm64 \
+                libtommath1:arm64 zlib1g:arm64 libgmp10:arm64 libgcc-s1:arm64
+        for package in *.deb; do
+            dpkg-deb -x "$package" "$arm"
+        done
+    )
+    install -m 0755 "$arm/usr/sbin/dropbear" "$root/opt/backup/usr/sbin/dropbear"
+    arm_lib="$arm/usr/lib/aarch64-linux-gnu"
+    install -m 0755 "$arm_lib/ld-linux-aarch64.so.1" "$root/lib/ld-linux-aarch64.so.1"
+    for library in libc.so.6 libcrypt.so.1 libtomcrypt.so.1 libtommath.so.1 libz.so.1 libgmp.so.10 libgcc_s.so.1; do
+        install -m 0644 "$arm_lib/$library" "$root/lib/aarch64-linux-gnu/$library"
+    done
+
+    if [[ ! -f "$keys/host_key" ]]; then
+        ( umask 077; dropbearkey -t ed25519 -f "$keys/host_key" >/dev/null )
+    fi
+    dropbearkey -y -f "$keys/host_key" | awk '/^ssh-ed25519 / { print "pelicannas-emmc " $1 " " $2 }' > "$keys/known_hosts"
+    test -s "$keys/known_hosts"
+    install -m 0600 "$keys/host_key" "$root/etc/dropbear/host_key"
+    ( umask 077; printf 'restrict '; cat "$keys/client_key.pub" ) > "$root/root/.ssh/authorized_keys"
+    chmod 0600 "$root/root/.ssh/authorized_keys"
+    install -m 0755 "$project/usb-backup/"{start-emmc,emmc-export} "$root/bin/"
+fi
+(
+    cd -- "$stage/root"
+    find . -print0 | sort -z | cpio --quiet --null -o -H newc --owner=0:0
+) | gzip -n -9 > "$stage/root.cpio.gz"
+
+python3 - "$stage/root.cpio.gz" "$stage/files/$rescue_image" <<'PYTHON'
+from pathlib import Path
+import sys
+
+payload = Path(sys.argv[1]).read_bytes()
+size = 4_194_304
+if len(payload) > size:
+    sys.exit(f"Komprimiertes Initramfs überschreitet die Bootloader-Grenze von {size} Byte.")
+Path(sys.argv[2]).write_bytes(payload.ljust(size, b"\0"))
+PYTHON
+
+mkdir -p -m 0700 "$target"
+mv -f -- "$stage/files/"* "$target/"
+printf 'USB-Startdateien: %s\n' "$target"

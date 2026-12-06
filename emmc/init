@@ -1,0 +1,37 @@
+#!/bin/busybox sh
+
+bb=/bin/busybox
+root=/dev/mmcblk0p5
+
+fail() {
+    printf 'PelicanNAS eMMC: %s\n' "$1"
+    while :; do "$bb" sleep 3600; done
+}
+
+"$bb" mount -t devtmpfs devtmpfs /dev || fail 'devtmpfs fehlt'
+exec </dev/null >/dev/console 2>&1
+"$bb" mount -t proc proc /proc || fail 'procfs fehlt'
+"$bb" mount -t sysfs sysfs /sys || fail 'sysfs fehlt'
+model=$("$bb" tr -d '\000' < /sys/firmware/devicetree/base/model)
+[ "$model" = 'WD My Cloud Home Duo' ] || fail 'Unerwartetes Gerätemodell'
+
+attempt=0
+while [ ! -b "$root" ] && [ "$attempt" -lt 30 ]; do
+    "$bb" sleep 1
+    attempt=$((attempt + 1))
+done
+[ -b "$root" ] || fail 'eMMC-Systempartition fehlt'
+uuid=$("$bb" cat /root.uuid)
+[ -n "$uuid" ] || fail 'Root-UUID fehlt im Initramfs'
+identity=$("$bb" blkid "$root") || fail 'eMMC-Systempartition ist nicht lesbar'
+case "$identity" in
+    *" UUID=\"$uuid\""*' TYPE="ext4"'*) ;;
+    *) fail 'eMMC-Systempartition hat nicht die erwartete UUID oder den erwarteten ext4-Typ' ;;
+esac
+
+"$bb" mount -t ext4 -o ro,noatime "$root" /newroot || fail 'Debian-Systempartition ließ sich nicht einhängen'
+[ -x /newroot/sbin/init ] || fail 'Debian-init fehlt auf der eMMC'
+for fs in proc sys dev; do
+    "$bb" mount -o move "/$fs" "/newroot/$fs" || fail "Mountpunkt $fs konnte nicht verschoben werden"
+done
+exec "$bb" switch_root -c /dev/console /newroot /sbin/init

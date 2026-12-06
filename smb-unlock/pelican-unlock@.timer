@@ -1,0 +1,9 @@
+[Unit]
+Description=Netzwerkentsperrung für PelicanNAS-Datenträger %i starten
+
+[Timer]
+OnBootSec=15s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,1 @@
+ACTION=="add", SUBSYSTEM=="block", KERNEL=="sd*", SUBSYSTEMS=="usb", ENV{ID_FS_USAGE}=="filesystem|crypto", TAG+="systemd", ENV{SYSTEMD_WANTS}+="pelican-usb-automount.service"

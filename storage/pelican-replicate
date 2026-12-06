@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+set -euo pipefail
+shopt -s nullglob
+export LC_ALL=C
+umask 077
+
+data=/srv/pelican/data
+replica=/srv/pelican/replica
+source="$data/storage"
+source_snapshots="$data/snapshots"
+replica_snapshots="$replica/snapshots"
+pending="$replica_snapshots/.pelican-in-progress"
+generation_pattern='^pelican-[0-9]{8}T[0-9]{6}Z-[a-f0-9]{8}$'
+
+exec 9>/run/pelican-replication.lock
+flock -n 9
+
+for role in data replica; do
+    read -r _ uuid < "/etc/pelicannas/storage/$role"
+    actual=$(findmnt --mountpoint "/srv/pelican/$role" -nro FSTYPE,UUID)
+    if [[ -z "$uuid" || "$actual" != "btrfs $uuid" ]]; then
+        printf 'Btrfs-Datenträger %s fehlt oder hat eine unerwartete UUID.\n' "$role" >&2
+        exit 1
+    fi
+done
+
+# Keep both mounts busy until publishing or cleanup is finished.
+exec 8<"$data" 7<"$replica"
+[[ -d "$source_snapshots" && ! -L "$source_snapshots" && -d "$replica_snapshots" && ! -L "$replica_snapshots" ]]
+read -r owner mode < <(stat -c '%u %a' "$replica_snapshots")
+[[ "$owner" == 0 ]] && (( (8#$mode & 0022) == 0 ))
+source_uuid=$(btrfs subvolume show "$source" | awk '$1 == "UUID:" {print $2}')
+[[ "$source_uuid" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]
+if [[ -n $(btrfs subvolume list -o "$source") ]] ||
+    findmnt -rn -o TARGET | awk -v prefix="$source/" 'index($0,prefix) == 1 {found=1} END {exit !found}'; then
+    printf 'Unter %s liegen eigene Subvolumes oder Mounts, die der Snapshot nicht erfasst.\n' "$source" >&2
+    exit 1
+fi
+
+matching_pair() {
+    local original=$1 copied=$2 uuid parent origin
+    [[ -d "$original" && ! -L "$original" && -d "$copied" && ! -L "$copied" ]] || return 1
+    [[ $(btrfs property get -ts "$original" ro) == ro=true && $(btrfs property get -ts "$copied" ro) == ro=true ]] || return 1
+    read -r uuid parent < <(btrfs subvolume show "$original" | awk '
+        $1 == "UUID:" {uuid=$2} $1 == "Parent" && $2 == "UUID:" {parent=$3}
+        END {if (uuid && parent) print uuid, parent}
+    ') || return 1
+    origin=$(btrfs subvolume show "$copied" | awk '$1 == "Received" && $2 == "UUID:" {print $3}') || return 1
+    [[ "$parent" == "$source_uuid" && "$origin" == "$uuid" ]]
+}
+
+cleanup_pending() {
+    local name entry state
+    [[ -f "$pending" && ! -L "$pending" ]] || return 1
+    read -r name < "$pending" || return 1
+    [[ "$name" =~ $generation_pattern ]] || return 1
+    entry="$replica_snapshots/$name"
+    if [[ -e "$entry" ]]; then
+        [[ ! -L "$entry" ]] || return 1
+        state=$(btrfs property get -ts "$entry" ro) || return 1
+        if [[ "$state" == ro=false ]]; then btrfs subvolume delete "$entry" || return 1; fi
+    fi
+    unlink "$pending"
+}
+
+if [[ -e "$pending" || -L "$pending" ]]; then cleanup_pending; fi
+
+send_args=()
+snapshots=("$source_snapshots"/pelican-*)
+for ((index=${#snapshots[@]} - 1; index >= 0; index--)); do
+    parent=${snapshots[index]}
+    [[ ${parent##*/} =~ $generation_pattern ]] || continue
+    if matching_pair "$parent" "$replica_snapshots/${parent##*/}"; then
+        send_args=(-p "$parent")
+        break
+    fi
+done
+
+suffix=$(</proc/sys/kernel/random/uuid)
+generation="pelican-$(date -u +%Y%m%dT%H%M%SZ)-${suffix:0:8}"
+snapshot="$source_snapshots/$generation"
+published="$replica_snapshots/$generation"
+[[ ! -e "$published" && ! -L "$published" ]]
+btrfs subvolume snapshot -r "$source" "$snapshot"
+(set -o noclobber; printf '%s\n' "$generation" > "$pending")
+trap cleanup_pending EXIT
+btrfs filesystem sync "$replica"
+if ((${#send_args[@]})); then
+    printf 'Inkrementelle Replikation: %s auf Basis von %s.\n' "$generation" "${parent##*/}"
+else
+    printf 'Vollständige Replikation: %s.\n' "$generation"
+fi
+btrfs send "${send_args[@]}" "$snapshot" | btrfs receive "$replica_snapshots"
+matching_pair "$snapshot" "$published"
+btrfs filesystem sync "$replica"
+unlink "$pending"
+trap - EXIT
+printf 'Wiederherstellungspunkt auf SATA 2 bestätigt: %s\n' "$published"

@@ -1,0 +1,10 @@
+[Unit]
+Description=PelicanNAS-USB-Volumes beim Start und nach vorübergehenden Fehlern einbinden
+
+[Timer]
+OnActiveSec=5s
+OnUnitInactiveSec=45s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

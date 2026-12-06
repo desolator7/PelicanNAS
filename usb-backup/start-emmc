@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+
+bb=/bin/busybox
+address=$1
+"$bb" mount -t sysfs sysfs /sys
+"$bb" mount -t proc proc /proc
+model=$("$bb" tr -d '\000' < /sys/firmware/devicetree/base/model)
+[ "$model" = 'WD My Cloud Home Duo' ]
+
+for wait in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    [ -b /dev/mmcblk0 ] && break
+    "$bb" sleep 1
+done
+[ -b /dev/mmcblk0 ]
+[ "$("$bb" cat /sys/class/block/mmcblk0/device/type)" = MMC ]
+
+for name in mmcblk0 mmcblk0boot0 mmcblk0boot1; do
+    [ -b "/dev/$name" ] || continue
+    "$bb" blockdev --setro "/dev/$name"
+    [ "$("$bb" cat "/sys/class/block/$name/ro")" = 1 ]
+done
+
+/opt/backup/usr/sbin/dropbear -F -E -s -j -k -p "$address:2222" \
+    -r /etc/dropbear/host_key -c /bin/emmc-export &
+server=$!
+"$bb" sleep 1
+kill -0 "$server"

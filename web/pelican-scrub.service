@@ -1,0 +1,9 @@
+[Unit]
+Description=PelicanNAS-Btrfs-Scrub für SATA-Datenträger
+Wants=pelican-unlock@data.service pelican-unlock@replica.service
+After=pelican-unlock@data.service pelican-unlock@replica.service srv-pelican-data.mount srv-pelican-replica.mount
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/pelican-web/storage_health.py --scrub-all
+TimeoutStartSec=7d
