@@ -36,7 +36,7 @@
     root.append(warning);
     const smart = document.createElement('div');
     smart.id = 'smart-history';
-    smart.className = 'grid two-grid';
+    smart.className = 'two-column-grid';
     root.append(smart);
 
     const form = document.createElement('form');
@@ -117,14 +117,15 @@
     for (const volume of volumes) {
       const card = text('article', '', 'card storage-usb-card');
       const header = text('header', '', 'storage-usb-head');
-      const icon = text('span', '', 'nav-icon icon-storage');
-      icon.setAttribute('aria-hidden', 'true');
-      header.append(icon, text('h3', volume.label));
+      header.append(createIcon('usb'), text('h3', volume.label));
       card.append(header);
-      const format = { btrfs: 'Btrfs', ext4: 'ext4', exfat: 'exFAT', ntfs: 'NTFS' }[volume.filesystem];
+      const format = { btrfs: 'Btrfs', ext4: 'ext4', exfat: 'exFAT', ntfs: 'NTFS',
+        crypto_LUKS: 'LUKS' }[volume.filesystem];
       const state = volume.mounted ? (volume.readOnly ? 'Schreibgeschützt' : 'Lesen und schreiben')
         : volume.connected ? 'Nicht eingebunden' : 'Nicht angeschlossen';
-      card.append(text('p', [volume.path, format, volume.encrypted ? 'LUKS' : '', state].filter(Boolean).join(' · ')));
+      card.append(text('p', [volume.path, format, volume.encrypted && format !== 'LUKS' ? 'LUKS' : '', state]
+        .filter(Boolean).join(' · ')));
+      card.append(text('p', `S/N: ${volume.serial || '–'} · Label: ${volume.filesystemLabel || '–'}`));
       if (volume.mounted) card.append(text('p', `${size(volume.available)} frei von ${size(volume.total)}`));
       if (volume.filesystem === 'btrfs') {
         const scrub = volume.scrub;

@@ -224,6 +224,26 @@ def check_targets(target, names, mode):
             raise Conflict(f"„{name}“ existiert bereits im Ziel.")
 
 
+def new_targets(job, names, exists):
+    remaining = []
+    for name in names:
+        if not exists(name):
+            remaining.append(name)
+        elif job.get("conflictPolicy") == "skip":
+            job.setdefault("skippedFolders", []).append(name)
+        else:
+            raise Conflict(f"„{name}“ existiert bereits im Ziel.")
+    return remaining
+
+
+def reconcile_mode(job):
+    return job["mode"] == "bisync" or job.get("copyStrategy") in ("merge", "mirror")
+
+
+def needs_confirmation(job):
+    return job["mode"] in CONFIRMED_MODES or job.get("copyStrategy") == "mirror"
+
+
 def require_writable(fd):
     if os.fstatvfs(fd).f_flag & os.ST_RDONLY:
         raise Conflict("Für diese Aktion muss der Datenträger schreibbar eingehängt sein.")
@@ -240,7 +260,21 @@ def definition(request, *, confirmed=True):
         remote = source_volume if cloud.is_cloud(source_volume) else target_volume
         if cloud.registered(remote)["readOnly"]:
             raise Conflict("Für den 2-Wege-Sync muss die Cloud-Verbindung schreibbar sein.")
-    if confirmed and mode in CONFIRMED_MODES and request.get("confirmed") is not True:
+    strategy = request.get("copyStrategy", "new")
+    if strategy not in ("new", "merge", "mirror") or strategy != "new" and mode != "copy":
+        raise ValueError("Ungültiges Kopierverhalten.")
+    if strategy == "mirror":
+        policies = ("report", "source")
+    elif mode == "bisync" or strategy == "merge":
+        policies = ("report", "source", "target", "newer")
+    elif mode in ("copy", "move"):
+        policies = ("stop", "skip")
+    else:
+        policies = ("stop",)
+    policy = request.get("conflictPolicy", policies[0])
+    if policy not in policies:
+        raise ValueError("Ungültige Konfliktregel.")
+    if confirmed and needs_confirmation({"mode": mode, "copyStrategy": strategy}) and request.get("confirmed") is not True:
         raise ValueError("Bitte die Transferaktion mit Löschungen bestätigen.")
     verify = request.get("verify", False)
     if type(verify) is not bool or verify and mode != "move":
@@ -255,8 +289,12 @@ def definition(request, *, confirmed=True):
     relative_path(target)
     fields = {"sourceVolume": source_volume, "targetVolume": target_volume, "mode": mode,
               "source": source, "target": target, "folders": names}
-    if mode == "move":
+    if mode == "move" and "verify" in request:
         fields["verify"] = verify
+    if strategy != "new":
+        fields["copyStrategy"] = strategy
+    if policy != policies[0]:
+        fields["conflictPolicy"] = policy
     return fields
 
 
@@ -292,12 +330,20 @@ def start(request):
     return transfer_jobs.submit(job)
 
 
-def rename_new(source, name, target, new_name):
-    if LIBC.renameat2(source, os.fsencode(name), target, os.fsencode(new_name), 1):
+def _rename_at(source, name, target, new_name, flags):
+    if LIBC.renameat2(source, os.fsencode(name), target, os.fsencode(new_name), flags):
         code = ctypes.get_errno()
         if code == errno.EEXIST:
             raise Conflict(f"„{new_name}“ existiert bereits.") from None
         raise OSError(code, os.strerror(code), new_name)
+
+
+def rename_new(source, name, target, new_name):
+    _rename_at(source, name, target, new_name, 1)  # RENAME_NOREPLACE
+
+
+def exchange_entries(source, name, target, new_name):
+    _rename_at(source, name, target, new_name, 2)  # RENAME_EXCHANGE
 
 
 def proc_fd(fd):
@@ -532,7 +578,10 @@ def transfer_local(job, progress, hash_report=None):
             with ExitStack() as stack:
                 if job.get("dated"):
                     target = stack.enter_context(target_folder(target, job["dated"], target_mount, False))
-                check_targets(target, names, job["mode"])
+                if job["mode"] == "sync":
+                    check_targets(target, names, job["mode"])
+                else:
+                    names = new_targets(job, names, lambda name: entry_info(target, name))
                 for name in names:
                     job["skipped"] += transfer_folder(job, name, source, source_mount, target, target_mount, hash_report)
                     job["completed"] += 1
@@ -541,13 +590,13 @@ def transfer_local(job, progress, hash_report=None):
 
 def execute(job, progress, hash_report=None):
     with ExitStack() as stack:
-        if job["targetVolume"] == "sata" or (job["sourceVolume"] == "sata" and job["mode"] in CONFIRMED_MODES):
+        if job["targetVolume"] == "sata" or (job["sourceVolume"] == "sata" and needs_confirmation(job)):
             lock = stack.enter_context(open(REPLICATION_LOCK, "a"))
             try:
                 fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise Conflict("Auf SATA 1 läuft eine Replikation oder Wiederherstellung.") from None
-        if job["mode"] == "bisync":
+        if reconcile_mode(job):
             import cloud_sync
 
             cloud_sync.execute(job, progress)

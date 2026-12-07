@@ -147,13 +147,19 @@ def list_trash(remote, request):
             "readOnly": remote.connection["readOnly"]}
 
 
-def trash(remote, parent, name):
+def trash(remote, parent, name, *, item_id=None, before_move=None):
     require_item(remote, (*parent, name))
-    slot = (*TRASH, f"{time.time_ns() // 10**6:013d}-{secrets.token_hex(12)}")
+    slot = (*TRASH, item_id or files.new_trash_id())
     remote.mkdir(slot, new=True)
     record = message({"name": name, "path": "/".join(parent)})
     with remote.put((*slot, files.TRASH_RECORD), len(record)) as output:
         output.write(record)
+    if before_move:
+        try:
+            before_move()
+        except (Conflict, OSError):
+            clear_stage(remote, slot)
+            raise
     # Keep the record if the provider accepted the move but the response was lost.
     remote.move((*parent, name), (*slot, files.TRASH_ITEM))
     return name

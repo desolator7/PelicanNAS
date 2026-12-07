@@ -1,0 +1,8 @@
+[Unit]
+Description=Nicht abgeschlossene PelicanNAS MQTT-Änderung zurücksetzen
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 /usr/local/lib/pelican-web/mqtt_security.py recover
+UMask=0077

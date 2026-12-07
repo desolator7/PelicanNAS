@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """Publish inexpensive local metrics and accept signed Home Assistant requests."""
 
-import hashlib
-import hmac
 import json
 import os
 import signal
-import time
+import socket
+import ssl
 from pathlib import Path
 from threading import Event
 
 import paho.mqtt.client as mqtt
 
-from server import control
+from mqtt_config import apply_connection_settings, tls_mode
+from nas_common import atomic_write
 
 BASE = "pelicannas"
 AVAILABILITY = f"{BASE}/availability"
@@ -71,33 +71,49 @@ def discovery(client):
         client.publish(f"homeassistant/sensor/{BASE}/{key}/config", json.dumps(config), qos=1, retain=True)
 
 
-def signed_request(payload, secret, previous, now):
-    if len(payload) > 160:
-        return None
+def report_connection(state, generation):
+    path = Path(os.environ["RUNTIME_DIRECTORY"]) / "status.json"
     try:
-        action, stamp, signature = payload.decode("ascii").split(" ")
-        timestamp = int(stamp)
-    except ValueError:
-        return None
-    if (action not in ("poweroff", "reboot") or str(timestamp) != stamp
-            or timestamp <= previous or not now - 15000 <= timestamp <= now + 3000):
-        return None
-    expected = hashlib.sha256(f"{action} {stamp} {secret}".encode()).hexdigest()
-    return (action, timestamp) if hmac.compare_digest(signature, expected) else None
+        atomic_write(path, json.dumps({"generation": generation, "state": state}) + "\n")
+    except OSError:
+        print("MQTT-Verbindungsstatus konnte nicht gespeichert werden.", flush=True)
+
+
+def forward_power_request(generation, payload):
+    if len(payload) > 160 or b"\n" in payload:
+        return
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.settimeout(4)
+            conn.connect("/run/pelican-mqtt-power.sock")
+            conn.sendall(generation.encode("ascii") + b"\n" + payload + b"\n")
+            conn.recv(32)
+    except OSError:
+        print("MQTT-Energiedienst konnte nicht erreicht werden.", flush=True)
 
 
 def main():
     config = json.loads((Path(os.environ["CREDENTIALS_DIRECTORY"]) / "mqtt.json").read_text())
-    replay_file = Path(os.environ["STATE_DIRECTORY"]) / "last-command"
-    previous = int(replay_file.read_text()) if replay_file.exists() else 0
+    generation = config.get("_generation")
+    power_enabled = (tls_mode(config) == "verify" and config.get("power_enabled") is True
+                     and isinstance(generation, str) and len(generation) == 32)
     stop = Event()
     for signum in (signal.SIGTERM, signal.SIGINT):
         signal.signal(signum, lambda *_: stop.set())
 
+    state = "connecting"
+
+    def report(new_state):
+        nonlocal state
+        state = new_state
+        report_connection(state, generation)
+
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=BASE, protocol=mqtt.MQTTv5)
-    client.username_pw_set(config["username"], config["password"])
-    if config.get("tls"):
-        client.tls_set(ca_certs=config.get("ca_file"))
+    try:
+        apply_connection_settings(client, config)
+    except (OSError, ssl.SSLError, ValueError):
+        report("tls_error")
+        return
     client.will_set(AVAILABILITY, "offline", qos=1, retain=True)
 
     def publish_metrics():
@@ -105,41 +121,33 @@ def main():
 
     def connected(conn, userdata, flags, reason, properties):
         if reason.is_failure:
-            print(f"MQTT-Anmeldung fehlgeschlagen: {reason}", flush=True)
+            report("auth_error")
+            print("MQTT-Broker hat die Anmeldung abgelehnt.", flush=True)
             return
-        conn.subscribe(COMMAND, options=mqtt.SubscribeOptions(retainAsPublished=True, retainHandling=2))
+        if power_enabled:
+            conn.subscribe(COMMAND, options=mqtt.SubscribeOptions(retainAsPublished=True, retainHandling=2))
         discovery(conn)
         conn.publish(AVAILABILITY, "online", qos=1, retain=True)
         publish_metrics()
+        report("connected")
+
+    def connect_failed(conn, userdata):
+        if state != "auth_error":
+            report("offline")
+
+    def disconnected(conn, userdata, flags, reason, properties):
+        if state == "connected":
+            report("offline")
 
     def received(conn, userdata, message):
-        nonlocal previous
-        if message.topic != COMMAND or message.retain:
-            return
-        request = signed_request(message.payload, config["command_secret"], previous, time.time_ns() // 10**6)
-        if request is None:
-            return
-        action, timestamp = request
-        try:
-            pending = replay_file.with_suffix(".tmp")
-            with pending.open("w") as stream:
-                stream.write(str(timestamp))
-                stream.flush()
-                os.fsync(stream.fileno())
-            pending.replace(replay_file)
-            directory = os.open(replay_file.parent, os.O_DIRECTORY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
-            previous = timestamp
-            result = control("system_power", action=action, source="mqtt")
-            print(result.get("error", f"MQTT-Energieaktion geplant: {action}"), flush=True)
-        except (OSError, ValueError) as error:
-            print(f"MQTT-Energieaktion fehlgeschlagen: {error}", flush=True)
+        if power_enabled and message.topic == COMMAND and not message.retain:
+            forward_power_request(generation, message.payload)
 
     client.on_connect = connected
+    client.on_connect_fail = connect_failed
+    client.on_disconnect = disconnected
     client.on_message = received
+    report("connecting")
     client.connect_async(config["host"], config.get("port", 1883), keepalive=45)
     client.loop_start()
     try:
@@ -151,6 +159,7 @@ def main():
             client.publish(AVAILABILITY, "offline", qos=1, retain=True).wait_for_publish(2)
         client.disconnect()
         client.loop_stop()
+        report("offline")
 
 
 if __name__ == "__main__":

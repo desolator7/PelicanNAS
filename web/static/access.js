@@ -8,7 +8,7 @@ const disabledProtocolSelections = new WeakMap();
 const roleLabels = { '': 'Kein Zugriff', ro: 'Lesen', rw: 'Lesen und schreiben' };
 const usbCompatibilityFilesystems = ['exfat', 'ntfs'];
 const usbMountableFilesystems = ['btrfs', 'ext4', 'crypto_LUKS', ...usbCompatibilityFilesystems];
-const usbFilesystemLabels = { btrfs: 'Btrfs', exfat: 'exFAT', ntfs: 'NTFS', crypto_LUKS: 'LUKS' };
+const usbFilesystemLabels = { btrfs: 'Btrfs', ext4: 'ext4', exfat: 'exFAT', ntfs: 'NTFS', crypto_LUKS: 'LUKS' };
 const usbActionLabels = {
   attach: 'Einbinden',
   partition: 'Neue GPT mit einer Partition',
@@ -21,6 +21,7 @@ const usbActionMessages = {
   autosuspend: 'Autosuspend-Einstellung gespeichert.',
   attach: 'USB-Volume eingebunden. Es steht jetzt für Freigaben zur Auswahl.',
   detach: 'USB-Volume ausgeworfen.',
+  rename: 'Anzeigename gespeichert.',
   unregister: 'USB-Volume aus der Registrierung entfernt.',
   'add-key': 'Weiteren LUKS-Schlüssel hinzugefügt.'
 };
@@ -146,9 +147,26 @@ function renderAccess(state, reset = false) {
   list('shares-list', Object.entries(state.shares).map(([name, entry]) =>
     row(name, [state.sources[entry.source], protocolSummary(entry)].filter(Boolean).join(' · '), 'Bearbeiten', () => selectShare(name))
   ), 'Keine Freigaben eingerichtet.');
-  list('users-list', Object.entries(state.users).map(([name, entry]) =>
-    row(name, protocolSummary(entry), 'Bearbeiten', () => selectUser(name))
-  ), 'Keine Dateibenutzer eingerichtet.');
+  const users = Object.entries(state.users).map(([name, user]) => {
+    const credentials = [user.smbSet ? 'SMB-Passwort gesetzt' : '', user.keySet ? 'SFTP-Schlüssel gesetzt' : ''];
+    const entry = row(name, [protocolSummary(user), ...credentials].filter(Boolean).join(' · '), 'Bearbeiten', () => selectUser(name));
+    const grants = document.createElement('ul');
+    for (const [share, config] of Object.entries(state.shares)) {
+      const line = document.createElement('li');
+      const right = user.rights[share];
+      const allowed = protocols.filter((p) => state.services[p] && user[p] && config[p]);
+      const readOnly = state.readOnlySources?.includes(config.source);
+      const offline = config.source === 'sata' ? !state.sataReady : !state.mountedSources.includes(config.source);
+      const mode = right === 'rw' && readOnly ? 'Nur Lesen (Volume schreibgeschützt)' : roleLabels[right];
+      line.textContent = right && allowed.length
+        ? [share, allowed.join('/').toUpperCase(), mode, offline ? 'Volume offline' : ''].filter(Boolean).join(' · ')
+        : share + ' · Kein Zugriff';
+      grants.append(line);
+    }
+    if (grants.childElementCount) entry.firstElementChild.append(grants);
+    return entry;
+  });
+  list('users-list', users, 'Keine Dateibenutzer eingerichtet.');
   const share = el('share-name');
   const user = el('user-name');
   if (reset) {
@@ -159,27 +177,95 @@ function renderAccess(state, reset = false) {
   }
 }
 
-function usbCard(title, details, actionLabel, action) {
-  const item = row(title, details, actionLabel, action);
+function usbCard(title, details) {
+  const item = row(title, details);
   item.className = 'usb-device-card';
   const header = document.createElement('header');
   header.className = 'usb-device-header';
-  const icon = document.createElement('span');
-  icon.className = 'nav-icon icon-storage';
-  icon.setAttribute('aria-hidden', 'true');
-  header.append(icon, ...item.children);
+  header.append(createIcon('usb'), ...item.children);
   item.append(header);
   return item;
 }
 
-function usbDiskRow(disk, previous, followUp, single, report) {
+function usbButton(actions, label, action) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'secondary';
+  button.textContent = label;
+  button.addEventListener('click', () => action(button));
+  actions.append(button);
+  return button;
+}
+
+function usbInUse(part) {
+  return (part.mountpoints || []).some(Boolean) || Boolean(part.children?.length);
+}
+
+function usbVolumeRow(part, volume, openMount, duplicate) {
+  const filesystem = volume?.filesystem || part?.fstype;
+  const format = usbFilesystemLabels[filesystem] || filesystem || 'Ohne Dateisystem';
+  const status = volume?.mounted ? 'Eingebunden'
+    : !part ? (volume?.connected ? 'Gerät nicht eindeutig zugeordnet' : 'Nicht angeschlossen')
+    : duplicate ? 'UUID mehrfach erkannt' : usbInUse(part) ? 'In Verwendung' : 'Nicht eingebunden';
+  const details = [part?.path, format, volume?.encrypted && format !== 'LUKS' ? 'LUKS' : '',
+    status, volume?.mounted ? (volume.readOnly ? 'Nur Lesen' : 'Lesen und schreiben') : ''];
+  const item = row(volume?.label || part?.label || 'USB-Volume', details.filter(Boolean).join(' · '));
+  item.className = 'usb-volume-row';
+  const actions = document.createElement('div');
+  actions.className = 'usb-volume-actions';
+  if (volume?.mounted) {
+    usbButton(actions, 'Auswerfen', (button) => storageAction(button, '/api/usb',
+      { action: 'detach', volume: volume.id }));
+  } else if (part && !duplicate && !usbInUse(part) && part.uuid && usbMountableFilesystems.includes(part.fstype)) {
+    usbButton(actions, 'Einbinden', openMount);
+  }
+  if (volume) {
+    item.dataset.usbVolume = volume.id;
+    const rename = usbButton(actions, 'Umbenennen', () => {
+      const dialog = el('usb-name-dialog');
+      dialog.dataset.volume = volume.id;
+      el('usb-name').value = volume.label;
+      el('usb-name-error').textContent = '';
+      dialog.showModal();
+    });
+    rename.dataset.usbRename = '';
+    if (!volume.mounted) {
+      usbButton(actions, 'Registrierung entfernen', (button) => {
+        const shares = volume.shares ?? [];
+        const affected = shares.length ? `\n\nDiese Freigaben samt Zugriffsrechten ebenfalls entfernen? ${shares.join(', ')}` : '';
+        if (window.confirm(`Registrierung für „${volume.label}“ (${volume.id}) entfernen? Dateien bleiben erhalten.${affected}`)) {
+          storageAction(button, '/api/usb', { action: 'unregister', volume: volume.id, shares });
+        }
+      });
+    }
+    if (volume.mounted || volume.autoMount) {
+      const label = document.createElement('label');
+      label.className = 'switch usb-automount';
+      const field = document.createElement('input');
+      field.type = 'checkbox';
+      field.checked = Boolean(volume.autoMount);
+      label.append(field, 'Beim NAS-Start und Anstecken automatisch einbinden');
+      item.append(label);
+      field.addEventListener('change', async () => {
+        const saved = await storageAction(field, '/api/usb',
+          { action: 'automount', volume: volume.id, enabled: field.checked });
+        if (!saved) field.checked = Boolean(volume.autoMount);
+      });
+    }
+  }
+  if (actions.children.length) item.insertBefore(actions, item.querySelector('.usb-automount'));
+  return item;
+}
+
+function usbDiskRow(disk, previous, followUp, report, registered) {
   const features = disk.features || {};
   const speed = Number(features.speedMbps);
   const link = speed > 0
     ? (speed >= 1000 ? `${number.format(speed / 1000)} Gbit/s` : `${number.format(speed)} Mbit/s`)
     : '';
-  const item = usbCard(`${disk.path} · ${disk.model || 'USB-Datenträger'}`,
-    [disk.serial, size(disk.size), link && `USB-Link ${link}`].filter(Boolean).join(' · '));
+  const item = usbCard(disk.model || 'USB-Datenträger',
+    [disk.path, disk.serial && `S/N: ${disk.serial}`, size(disk.size), link && `USB-Link ${link}`]
+      .filter(Boolean).join(' · '));
   const powerStates = { active: 'Aktiv', suspended: 'Im Energiesparzustand', suspending: 'Wechselt in Energiesparzustand',
     resuming: 'Wird aufgeweckt', unsupported: 'Nicht verfügbar', error: 'Fehler' };
   const lpmStates = { enabled: 'Aktiviert', disabled: 'Deaktiviert' };
@@ -207,8 +293,21 @@ function usbDiskRow(disk, previous, followUp, single, report) {
   ].filter(([, value]) => value);
   item.dataset.usbDisk = disk.id;
   const actions = el('usb-actions-template').content.firstElementChild.cloneNode(true);
-  actions.open = Boolean(followUp) || (previous?.actionsOpen ?? single);
-  configureUSBForm(actions.querySelector('form'), disk, followUp || previous, report);
+  actions.open = followUp?.open ?? Boolean(followUp || previous?.actionsOpen);
+  const chooseMount = configureUSBForm(actions.querySelector('form'), disk, followUp || previous, report);
+  const volumes = document.createElement('ul');
+  volumes.className = 'usb-disk-volumes';
+  const parts = (disk.children || []).filter((entry) => entry.type === 'part');
+  for (const part of parts.length ? parts : [disk]) {
+    const known = registered.get(part.uuid?.toLowerCase());
+    const volume = known?.disk === disk.id && known.path === part.path ? known : null;
+    if (!volume && !part.fstype && part === disk) continue;
+    volumes.append(usbVolumeRow(part, volume, () => {
+      actions.open = true;
+      chooseMount(part.path);
+    }, Boolean(known && !volume)));
+  }
+  if (volumes.children.length) item.append(volumes);
   item.append(actions);
   if (!details.length && !canConfigure) return item;
   const panel = document.createElement('details');
@@ -260,49 +359,13 @@ function renderUSB(state, followUp) {
     }];
   }));
   usbState = state;
-  list('usb-disks', state.disks.map((disk) => usbDiskRow(disk, previous.get(disk.id),
-    followUp?.disk === disk.id ? followUp : null, state.disks.length === 1,
-    state.ntfsReport?.disk === disk.id ? state.ntfsReport : null)), 'Keine USB-Datenträger erkannt.');
-  list('usb-volumes', state.volumes.map((volume) => {
-    const details = [usbFilesystemLabels[volume.filesystem] || volume.filesystem, volume.encrypted ? 'LUKS' : '',
-      volume.mounted ? 'eingebunden' : 'ausgehängt', volume.autoMount ? 'Einbinden automatisch' : 'Einbinden manuell'];
-    if (volume.mounted) {
-      details.push(volume.readOnly ? 'Nur Lesen' : 'Lesen und schreiben');
-    }
-    const item = usbCard(volume.label, details.filter(Boolean).join(' · '), 'Auswerfen',
-      volume.mounted ? (button) => storageAction(button, '/api/usb', { action: 'detach', volume: volume.id }) : null);
-    const actions = document.createElement('div');
-    actions.className = 'usb-volume-actions';
-    const header = item.firstElementChild;
-    const eject = header.querySelector('button');
-    if (eject) actions.append(eject);
-    if (volume.autoMount || volume.mounted) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'secondary';
-      button.textContent = volume.autoMount ? 'Automatik ausschalten' : 'Automatik einschalten';
-      button.addEventListener('click', () => storageAction(button, '/api/usb', {
-        action: 'automount', volume: volume.id, enabled: !volume.autoMount
-      }));
-      actions.append(button);
-    }
-    if (!volume.mounted) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = 'secondary';
-      button.textContent = 'Registrierung entfernen';
-      button.addEventListener('click', () => {
-        const shares = volume.shares ?? [];
-        const affected = shares.length ? `\n\nDiese Freigaben samt Zugriffsrechten ebenfalls entfernen? ${shares.join(', ')}` : '';
-        if (window.confirm(`Registrierung für „${volume.label}“ (${volume.id}) entfernen? Dateien bleiben erhalten.${affected}`)) {
-          storageAction(button, '/api/usb', { action: 'unregister', volume: volume.id, shares });
-        }
-      });
-      actions.append(button);
-    }
-    header.append(actions);
-    return item;
-  }), 'Keine USB-Volumes registriert.');
+  const registered = new Map(state.volumes.map((volume) => [volume.id, volume]));
+  const disks = state.disks.map((disk) => usbDiskRow(disk, previous.get(disk.id),
+    followUp?.disk === disk.id ? followUp : null,
+    state.ntfsReport?.disk === disk.id ? state.ntfsReport : null, registered));
+  const unavailable = state.volumes.filter((volume) => !volume.disk).map((volume) =>
+    usbVolumeRow(null, volume, null, false));
+  list('usb-disks', [...disks, ...unavailable], 'Keine USB-Datenträger erkannt oder registriert.');
   document.dispatchEvent(new Event('pelican:usb'));
 }
 
@@ -323,7 +386,7 @@ function openUSBMaintenance(disk, path, action) {
 }
 
 function configureUSBForm(form, disk, selection, report) {
-  const { path, action, filesystem, keyMode, key, newKey, repeat, confirm, write, autoMount } = form.elements;
+  const { path, action, filesystem, keyMode, key, newKey, repeat, confirm, volumeLabel, write, autoMount } = form.elements;
   const submit = form.querySelector('button[type=submit]');
   const reportPanel = form.querySelector('.usb-report');
   if (report) {
@@ -347,6 +410,7 @@ function configureUSBForm(form, disk, selection, report) {
   }
 
   const device = () => choices.find((entry) => entry.path === path.value);
+  const registeredVolume = (entry) => usbState.volumes.find((volume) => volume.id === entry.uuid?.toLowerCase());
   const chooseKey = () => {
     const existing = action.value === 'attach' && device().fstype === 'crypto_LUKS';
     const additional = action.value === 'add-key';
@@ -362,16 +426,18 @@ function configureUSBForm(form, disk, selection, report) {
 
   function chooseAction() {
     const selected = device();
+    const registered = registeredVolume(selected);
+    const attaching = action.value === 'attach';
     const format = action.value === 'format';
     const partition = action.value === 'partition';
     const repair = action.value === 'ntfs-repair';
-    const mounted = repair && ((selected.mountpoints || []).some(Boolean) || selected.children?.length);
+    const mounted = repair && usbInUse(selected);
     const encrypted = selected.fstype === 'crypto_LUKS';
     const keys = [['passphrase', 'Eigene LUKS-Passphrase'], ['smb', 'Vorhandener SATA-1-Schlüssel vom SMB-Schlüsselserver']];
     if (format) keys.unshift(['none', 'Unverschlüsselt']);
-    addOptions(keyMode, keys, 'passphrase');
+    addOptions(keyMode, keys, attaching && registered?.autoMount ? 'smb' : 'passphrase');
     form.querySelector('.usb-key-mode').hidden = !(format || action.value === 'add-key' ||
-      (action.value === 'attach' && encrypted));
+      (attaching && encrypted));
     filesystem.closest('label').hidden = !format;
     confirm.required = partition || format || (repair && !mounted);
     confirm.closest('label').hidden = !confirm.required;
@@ -381,14 +447,15 @@ function configureUSBForm(form, disk, selection, report) {
     let warningText = `Alle Daten auf ${selected.path} gehen verloren.`;
     if (partition) warningText = `Alle Partitionen und Daten auf ${selected.path} gehen verloren.`;
     if (repair) warningText = mounted
-      ? 'Wirf das Volume vor der Reparatur unter „Registrierte USB-Volumes“ aus.'
+      ? 'Wirf das Volume vor der Reparatur unter „Geräte und Volumes“ aus.'
       : `Die Reparatur ändert NTFS-Metadaten auf ${selected.path} und kann die Prüfmarkierung löschen. Sichere wichtige Daten vorher.`;
     warning.querySelector('p').textContent = warningText;
     reportPanel.hidden = report?.path !== selected.path || !report.output;
-    const writeLabel = write.closest('label');
-    writeLabel.hidden = action.value !== 'attach';
-    write.checked = action.value === 'attach';
-    const registered = usbState.volumes.find((volume) => volume.id === selected.uuid?.toLowerCase());
+    write.closest('label').hidden = !attaching;
+    write.checked = attaching && !registered?.readOnly;
+    volumeLabel.disabled = !attaching || Boolean(registered);
+    volumeLabel.closest('label').hidden = volumeLabel.disabled;
+    volumeLabel.placeholder = selected.label || disk.model || selected.path;
     autoMount.checked = Boolean(registered?.autoMount);
     submit.textContent = usbActionLabels[action.value];
     submit.disabled = Boolean(mounted);
@@ -400,7 +467,9 @@ function configureUSBForm(form, disk, selection, report) {
     const selected = device();
     const options = [];
     if (selected !== disk || choices.length === 1) {
-      if (usbMountableFilesystems.includes(selected.fstype)) options.push('attach');
+      const registered = registeredVolume(selected);
+      if (selected.uuid && usbMountableFilesystems.includes(selected.fstype) && !usbInUse(selected) &&
+          (!registered || (registered.disk === disk.id && registered.path === selected.path))) options.push('attach');
       if (selected.fstype === 'ntfs') options.push('ntfs-check', 'ntfs-repair');
       if (selected === disk) options.push('partition');
       options.push('format');
@@ -412,7 +481,10 @@ function configureUSBForm(form, disk, selection, report) {
     chooseAction();
   }
 
-  path.addEventListener('change', () => chooseDevice());
+  path.addEventListener('change', () => {
+    volumeLabel.value = '';
+    chooseDevice();
+  });
   action.addEventListener('change', chooseAction);
   keyMode.addEventListener('change', chooseKey);
   form.addEventListener('submit', async (event) => {
@@ -425,12 +497,20 @@ function configureUSBForm(form, disk, selection, report) {
     await storageAction(event.submitter, '/api/usb', {
       action: action.value, disk: disk.id, path: path.value, filesystem: filesystem.value,
       keyMode: keyMode.value, key: key.value, newKey: newKey.value, confirm: confirm.value, write: write.checked,
+      uuid: action.value === 'attach' ? device().uuid.toLowerCase() : undefined,
+      label: volumeLabel.disabled ? undefined : volumeLabel.value.trim() || undefined,
       autoMount: autoMount.disabled ? undefined : autoMount.checked
     });
     for (const field of [key, newKey, repeat]) field.value = '';
   });
   const retainedAction = path.value === selection?.path ? selection.action : undefined;
   chooseDevice(retainedAction);
+  return (selectedPath) => {
+    if (path.value !== selectedPath) volumeLabel.value = '';
+    path.value = selectedPath;
+    chooseDevice('attach');
+    (volumeLabel.disabled ? write : volumeLabel).focus();
+  };
 }
 
 async function refreshUSB() {
@@ -479,15 +559,18 @@ function renderUSBChange(state, body) {
     }
     return `${body.path} wurde formatiert. Das Volume kann jetzt eingebunden werden.`;
   }
-  renderUSB(state);
+  renderUSB(state, body.action === 'attach' ? { disk: body.disk, path: body.path, open: false } : undefined);
   if (body.action === 'automount') {
     return body.enabled ? 'Automatisches Einbinden aktiviert.' : 'Automatisches Einbinden deaktiviert.';
   }
   return usbActionMessages[body.action];
 }
 
-async function storageAction(button, path, body) {
-  if (storagePending) return;
+async function storageAction(button, path, body, errorTarget) {
+  if (storagePending) {
+    if (errorTarget) errorTarget.textContent = 'Eine Speicheraktion läuft bereits.';
+    return false;
+  }
   storagePending = true;
   button.disabled = true;
   message('Wird ausgeführt …');
@@ -502,13 +585,16 @@ async function storageAction(button, path, body) {
       message('Änderung übernommen.');
     } else {
       const summary = renderUSBChange(result, body);
-      if (['attach', 'detach', 'unregister'].includes(body.action)) {
+      if (['attach', 'detach', 'rename', 'unregister'].includes(body.action)) {
         renderAccess(await request('/api/access'));
       }
       message(summary, result.ntfsReport?.ok === false);
     }
+    return true;
   } catch (error) {
     message(error.message, true);
+    if (errorTarget) errorTarget.textContent = error.message;
+    return false;
   } finally {
     storagePending = false;
     button.disabled = false;
@@ -559,5 +645,18 @@ for (const section of ['services', 'share', 'user']) {
 el('new-share').addEventListener('click', () => { if (accessState) selectShare(); });
 el('new-user').addEventListener('click', () => { if (accessState) selectUser(); });
 el('scan-usb').addEventListener('click', refreshUSB);
+const usbNameDialog = el('usb-name-dialog');
+el('usb-name-cancel').addEventListener('click', () => usbNameDialog.close());
+el('usb-name-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const volume = usbNameDialog.dataset.volume;
+  const error = el('usb-name-error');
+  error.textContent = '';
+  if (await storageAction(event.submitter, '/api/usb',
+    { action: 'rename', volume, label: el('usb-name').value }, error)) {
+    usbNameDialog.close();
+    el('usb-disks').querySelector(`[data-usb-volume="${CSS.escape(volume)}"] [data-usb-rename]`)?.focus();
+  }
+});
 
 refreshUSB();

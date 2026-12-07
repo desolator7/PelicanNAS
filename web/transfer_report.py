@@ -53,6 +53,7 @@ def create(run):
 def prune(data):
     reports = {run["id"] for run in (data["latest"], *data["last"].values())
                if run and run.get("hashReport")}
+    reports.add(data.get("manualReport"))
     for path in directory().glob("*.jsonl"):
         if path.stem not in reports:
             path.unlink(missing_ok=True)
@@ -64,8 +65,10 @@ def download(identity, target, begin_download):
     if not isinstance(identity, str) or not re.fullmatch(r"[a-f0-9]{16}", identity):
         raise ValueError("Ungültige Transferkennung.")
     data = state()
-    if not any(run and run["id"] == identity and run.get("hashReport")
-               for run in (data["latest"], *data["last"].values())):
+    if identity != data.get("manualReport") and not any(
+        run and run["id"] == identity and run.get("hashReport")
+        for run in (data["latest"], *data["last"].values())
+    ):
         raise Conflict("Der Hashbericht ist nicht mehr verfügbar.")
     try:
         handle = (directory() / (identity + ".jsonl")).open("rb")

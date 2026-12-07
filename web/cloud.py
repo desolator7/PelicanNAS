@@ -255,7 +255,7 @@ class Remote:
         return json.loads(result)
 
     def entries(self, parts, *, missing=False, include_internal=False, hashes=False):
-        items = self.raw_list(parts, missing=missing, **({"hashes": True} if hashes else {}))
+        items = self.raw_list(parts, missing=missing, hashes=hashes)
         if items is None:
             return None
         result = {}

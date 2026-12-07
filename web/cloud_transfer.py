@@ -106,12 +106,14 @@ class CloudFolder:
         if item is None:
             return None
         if item.get("ambiguous"):
+            if self.hashes:
+                return {"folder": False, "special": True, "ambiguous": True}
             raise Conflict("In einem Cloud-Ordner sind mehrere Einträge mit demselben Namen vorhanden.")
         folder = item["IsDir"]
         modified = cloud.timestamp(item)
         signature = (folder, item.get("ID"), item["Size"], modified)
         if self.hashes:
-            signature += (item.get("ModTime"), dict(sorted(item.get("Hashes", {}).items())))
+            signature += (item.get("ModTime"), item.get("Hashes", {}))
         return {"folder": folder, "size": item["Size"], "time": modified,
                 "signature": signature,
                 "special": cloud.unsupported(item)}
@@ -223,7 +225,7 @@ def file_hash(folder, name, entry):
     return digest.digest()
 
 
-def transfer_file(source, target, name, entry, old, verify, merge, on_hash=None):
+def transfer_file(source, target, name, entry, old, verify, merge, on_hash=None, publish=None):
     stage_name = transfer.STAGING_PREFIX + secrets.token_hex(8)
     with ExitStack() as stack:
         stage = stack.enter_context(target.stage(stage_name)) if merge else target
@@ -239,7 +241,9 @@ def transfer_file(source, target, name, entry, old, verify, merge, on_hash=None)
                 on_hash(expected.hexdigest(), actual.hex())
             if actual != expected.digest():
                 raise Conflict(f"Die Überprüfung von „{name}“ ist fehlgeschlagen.")
-        if merge:
+        if publish is not None:
+            publish(stage)
+        elif merge:
             target.publish(stage, name, old)
     return expected.digest() if expected is not None else None
 
@@ -422,10 +426,12 @@ def verify_held_tree(folder, original, held, hashes, parent=()):
         if signature[0] != actual_signature[0] or (children is None and signature[2] != actual_signature[2]):
             raise Conflict(f"„{name}“ wurde während des Verschiebens geändert.")
         if children is None:
-            digest = hashlib.sha256()
-            with folder.read(name, {"signature": actual_signature}) as incoming:
-                read_bytes(incoming, signature[2], digest=digest)
-            if digest.digest() != hashes[(*parent, name)]:
+            if hashes is None:
+                unchanged = actual_signature[3] == signature[3]
+            else:
+                current = {"signature": actual_signature, "size": signature[2]}
+                unchanged = file_hash(folder, name, current) == hashes[(*parent, name)]
+            if not unchanged:
                 raise Conflict(f"„{name}“ wurde während des Verschiebens geändert.")
         else:
             with folder.child(name) as child:
@@ -442,8 +448,6 @@ def remove_cloud_source(parent, name, original, stage_name, hashes):
         remote.move(initial, moved)
         source = CloudFolder(remote, moved)
         held = source.fingerprint()
-        # A provider may preserve modification times and IDs when changing
-        # content. Verify the held files before deleting any of them.
         verify_held_tree(source, original, held, hashes, (name,))
         remove_cloud_tree(source, held)
         remote.remove(moved, True)
@@ -464,10 +468,11 @@ def remove_cloud_source(parent, name, original, stage_name, hashes):
 
 def transfer_folder(job, name, source, target, report=None, hash_report=None):
     merge = job["mode"] == "sync"
-    verify = job["mode"] == "move"
+    move = job["mode"] == "move"
+    verify = move and job.get("verify", True)
     stage_name = transfer.STAGING_PREFIX + job["id"]
     with source.child(name) as src:
-        if verify and isinstance(src, LocalFolder) and os.fstat(source.fd).st_dev != os.fstat(src.fd).st_dev:
+        if move and isinstance(src, LocalFolder) and os.fstat(source.fd).st_dev != os.fstat(src.fd).st_dev:
             raise Conflict("Ein Btrfs-Subvolume kann hier nicht verschoben werden.")
         if merge:
             old = target.describe(name)
@@ -479,7 +484,7 @@ def transfer_folder(job, name, source, target, report=None, hash_report=None):
                 return copy_tree(src, dst, merge=True, verify=False)
         if target.describe(name):
             raise Conflict(f"„{name}“ existiert bereits im Ziel.")
-        before = src.fingerprint() if verify else None
+        before = src.fingerprint() if move else None
         hashes = {} if verify and isinstance(src, CloudFolder) else None
         reuse = report is not None and job.get("resume") and target.describe(stage_name) is not None
         staging = target.stage(stage_name, reuse=True) if reuse else target.stage(stage_name)
@@ -490,7 +495,7 @@ def transfer_folder(job, name, source, target, report=None, hash_report=None):
                 skipped = (copy_onedrive(src, dst, report, reuse=reuse) if report is not None
                            else copy_tree(src, dst, merge=False, verify=verify, hashes=hashes,
                                           parent=(name,), report=hash_report))
-            if verify:
+            if move:
                 after = src.fingerprint()
                 equal = before.digest() == after.digest() if isinstance(src, LocalFolder) else before == after
                 if not equal:
@@ -498,7 +503,7 @@ def transfer_folder(job, name, source, target, report=None, hash_report=None):
                 if hash_report is not None:
                     hash_report.sync()
             target.publish(stage, name, None)
-        if verify:
+        if move:
             if isinstance(target, LocalFolder) and transfer.LIBC.syncfs(target.fd):
                 raise Conflict("Das Ziel konnte nicht sicher auf den Datenträger geschrieben werden.")
             if isinstance(src, LocalFolder):
@@ -536,9 +541,7 @@ def execute(job, progress, hash_report=None):
                 target.mkdir(job["dated"])
             target = stack.enter_context(target.child(job["dated"]))
         if job["mode"] != "sync":
-            for name in selected:
-                if target.describe(name):
-                    raise Conflict(f"„{name}“ existiert bereits im Ziel.")
+            selected = transfer.new_targets(job, selected, target.describe)
         batch = (job["mode"] == "copy" and job["targetVolume"] == "sata"
                  and isinstance(source, CloudFolder) and source.remote.connection["provider"] == "onedrive")
         if batch:

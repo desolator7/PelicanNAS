@@ -1,0 +1,11 @@
+[Unit]
+Description=PelicanNAS MQTT-Energieanforderungen
+
+[Socket]
+ListenStream=/run/pelican-mqtt-power.sock
+Accept=yes
+SocketUser=root
+SocketGroup=pelican-mqtt
+SocketMode=0660
+MaxConnections=4
+RemoveOnStop=yes

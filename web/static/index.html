@@ -10,20 +10,43 @@
   <script src="/interface.js" defer></script>
   <script src="/app.js" defer></script>
   <script src="/access.js" defer></script>
+  <script src="/security.js" defer></script>
   <script src="/cloud.js" defer></script>
   <script src="/file-manager.js" defer></script>
   <script src="/transfer.js" defer></script>
   <script src="/snapshots.js" defer></script>
   <script src="/storage-health.js" defer></script>
   <script src="/sessions.js" defer></script>
+  <script src="/lan-ipv4.js" defer></script>
 </head>
 <body>
+  <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" focusable="false">
+    <symbol id="icon-device" viewBox="0 0 32 32"><rect x="6" y="2.5" width="20" height="27" rx="2"/><path d="M6 17h20M10 21h7m-7 4h7m4-4h1m-1 4h1"/><path class="device-led" d="M13 13.5h6"/></symbol>
+    <symbol id="icon-overview" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="2"/><path d="M3 9h18M8 9v11m3-5h2l1.5-3 2 5 1.5-3h1"/></symbol>
+    <symbol id="icon-power" viewBox="0 0 24 24"><path d="M12 2.5v9M7.5 5.2a8.4 8.4 0 1 0 9 0"/></symbol>
+    <symbol id="icon-events" viewBox="0 0 24 24"><path d="M4 4h16v16H4zM8 8h1m3 0h4m-8 4h1m3 0h4m-8 4h1m3 0h3"/></symbol>
+    <symbol id="icon-storage" viewBox="0 0 24 24"><path d="m3 13 3-9h12l3 9v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM3 13h18m-14 3.5h5m5 0h.5"/></symbol>
+    <symbol id="icon-replication" viewBox="0 0 24 24"><path d="M3 4h10v9H3zM11 16v4h10v-9h-5M9 10l7 7m-4 0h4v-4"/></symbol>
+    <symbol id="icon-usb" viewBox="0 0 24 24"><path d="M9 2.5h6v6H9zM7 8.5h10v10l-2.5 3h-5l-2.5-3zM10 16.5h4"/></symbol>
+    <symbol id="icon-files" viewBox="0 0 24 24"><path d="M2.5 18V6a1 1 0 0 1 1-1h5l2 2H19v3M3 19l2.5-9h16L19 19z"/></symbol>
+    <symbol id="icon-cloud" viewBox="0 0 24 24"><path d="M6.5 18.5a4.5 4.5 0 0 1-.7-8.9 6.3 6.3 0 0 1 12-.6 4.8 4.8 0 0 1 .2 9.5z"/></symbol>
+    <symbol id="icon-access" viewBox="0 0 24 24"><path d="M4 3.5h5l2 2h7v7H4zM11 12.5V16m-6 2v-2h13v2"/><path d="M3 18h4v3H3zM16 18h4v3h-4z"/></symbol>
+    <symbol id="icon-connections" viewBox="0 0 24 24"><path d="M5 3h14v11h-4v3H9v-3H5zM9 6v4m3-4v4m3-4v4m-3 7v4"/></symbol>
+    <symbol id="icon-file" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5zM14 3v6h5M8.5 13h7m-7 4h5"/></symbol>
+    <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6"/><path d="m14.5 14.5 6 6"/></symbol>
+    <symbol id="icon-add" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="icon-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="icon-more" viewBox="0 0 24 24"><g fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></g></symbol>
+    <symbol id="icon-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 5 2.2c-1.1.9-2 1.3-2 3M12 17h.01"/></symbol>
+    <symbol id="icon-open-link" viewBox="0 0 24 24"><path d="M13 5h6v6m0-6-9 9m0-8H6a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1v-4"/></symbol>
+    <symbol id="icon-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+  </svg>
   <a class="skip-link" href="#main">Zum Inhalt</a>
   <header class="top">
     <div class="top-inner">
       <div class="top-start">
-        <button id="menu-toggle" class="secondary menu-toggle" type="button" aria-controls="navigation" aria-expanded="false" hidden>Menü</button>
-        <a class="brand" href="#overview" aria-label="PelicanNAS, Systemübersicht"><span class="brand-mark" aria-hidden="true"></span>PelicanNAS</a>
+        <button id="menu-toggle" class="secondary button-with-icon" type="button" aria-controls="navigation" aria-expanded="false" hidden><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-menu"></use></svg>Menü</button>
+        <a class="brand" href="#overview" aria-label="PelicanNAS, Systemübersicht"><svg class="icon brand-mark" aria-hidden="true" focusable="false"><use href="#icon-device"></use></svg>PelicanNAS</a>
       </div>
       <button class="quiet" type="submit" form="logout-form">Abmelden</button>
     </div>
@@ -32,22 +55,27 @@
     <nav id="navigation" class="navigation" aria-label="Bereiche">
       <div class="nav-group">
         <p>System</p>
-        <a href="#overview"><span class="nav-icon icon-overview" aria-hidden="true"></span>Übersicht</a>
-        <a href="#power"><span class="nav-icon icon-power" aria-hidden="true"></span>Energie</a>
-        <a href="#events"><span class="nav-icon icon-connections" aria-hidden="true"></span>Log-Ereignisse</a>
+        <a href="#overview"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-overview"></use></svg>Übersicht</a>
+        <a href="#power"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-power"></use></svg>Energie</a>
+        <a href="#network"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-connections"></use></svg>Netzwerk</a>
+        <a href="#security"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-access"></use></svg>Sicherheit</a>
       </div>
       <div class="nav-group">
         <p>Datenträger</p>
-        <a href="#storage"><span class="nav-icon icon-storage" aria-hidden="true"></span>Speicherzustand</a>
-        <a href="#replication"><span class="nav-icon icon-replication" aria-hidden="true"></span>Replikation</a>
-        <a href="#usb"><span class="nav-icon icon-usb" aria-hidden="true"></span>USB</a>
+        <a href="#storage"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-storage"></use></svg>Speicherzustand</a>
+        <a href="#replication"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-replication"></use></svg>Replikation</a>
+        <a href="#usb"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-usb"></use></svg>USB</a>
       </div>
       <div class="nav-group">
         <p>Dateizugriff</p>
-        <a href="#files"><span class="nav-icon icon-access" aria-hidden="true"></span>Dateimanager</a>
-        <a href="#cloud"><span class="nav-icon icon-storage" aria-hidden="true"></span>Cloud</a>
-        <a href="#access"><span class="nav-icon icon-access" aria-hidden="true"></span>Freigaben</a>
-        <a href="#connections"><span class="nav-icon icon-connections" aria-hidden="true"></span>Verbindungen</a>
+        <a href="#files"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-files"></use></svg>Dateimanager</a>
+        <a href="#cloud"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-cloud"></use></svg>Cloud</a>
+        <a href="#access"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-access"></use></svg>Freigaben</a>
+      </div>
+      <div class="nav-group">
+        <p>Monitoring</p>
+        <a href="#connections"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-connections"></use></svg>Verbindungen</a>
+        <a href="#events"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-events"></use></svg>Log-Ereignisse</a>
       </div>
     </nav>
     <main id="main" tabindex="-1">
@@ -62,9 +90,18 @@
         <div class="section-head">
           <div><h1 id="page-title">Systemübersicht</h1><p id="model">Daten werden geladen …</p></div>
         </div>
-        <article class="card overview-resources">
+        <article class="card">
+          <h2>System</h2>
+          <p id="hostname" class="overview-hostname">…</p>
+          <dl>
+            <div><dt>Betriebssystem</dt><dd id="os">…</dd></div>
+            <div><dt>Kernel</dt><dd id="kernel">…</dd></div>
+            <div><dt>Laufzeit</dt><dd id="uptime">…</dd></div>
+          </dl>
+        </article>
+        <article class="card overview-resources section-gap">
           <h2>Ressourcen</h2>
-          <div class="grid two-grid">
+          <div class="two-column-grid">
             <div>
               <div class="meter-label"><span>Arbeitsspeicher</span><span id="memory-text">…</span></div>
               <meter id="memory-meter" min="0" max="100" value="0" aria-label="Arbeitsspeicher belegt"></meter>
@@ -74,17 +111,9 @@
               <meter id="system-meter" min="0" max="100" value="0" aria-label="eMMC belegt"></meter>
             </div>
           </div>
+          <p id="drive-counts" class="section-gap">Datenträger werden ermittelt …</p>
         </article>
-        <div class="grid two-grid overview-details">
-          <article class="card">
-            <h2>System</h2>
-            <dl>
-              <div><dt>Hostname</dt><dd id="hostname">…</dd></div>
-              <div><dt>Betriebssystem</dt><dd id="os">…</dd></div>
-              <div><dt>Kernel</dt><dd id="kernel">…</dd></div>
-              <div><dt>Laufzeit</dt><dd id="uptime">…</dd></div>
-            </dl>
-          </article>
+        <div class="overview-details section-gap">
           <article class="card">
             <h2>Kühlung</h2>
             <dl>
@@ -98,7 +127,7 @@
       <section id="power" aria-labelledby="power-title">
         <div class="section-head"><h1 id="power-title">Energieoptionen</h1></div>
         <form id="power-form" class="stack-form">
-          <div class="grid two-grid">
+          <div class="two-column-grid">
             <article class="card stack-form">
               <h2>Festplatten und Kühlung</h2>
               <div class="label-line"><label for="standby-minutes">SATA-Standby nach</label>
@@ -131,6 +160,7 @@
                   <option value="ignore">Keine Aktion</option>
                   <option value="poweroff">Herunterfahren</option>
                   <option value="reboot">Neustart</option>
+                  <option value="usb-eject-all">Alle USB-Geräte auswerfen (forciert)</option>
                 </select>
               </label>
               <label>2 Sekunden halten
@@ -138,9 +168,11 @@
                   <option value="ignore">Keine Aktion</option>
                   <option value="poweroff">Herunterfahren</option>
                   <option value="reboot">Neustart</option>
+                  <option value="usb-eject-all">Alle USB-Geräte auswerfen (forciert)</option>
                 </select>
               </label>
               <p id="power-button-status" role="status" hidden>Die Powertaste ist auf diesem System gerade nicht verfügbar.</p>
+              <p>USB-Auswurf bricht laufende USB-Aktionen ab. Die LED blinkt schnell beim Auswerfen und langsam, sobald die Geräte abgezogen werden können. Ein kurzer Impuls mit langer Pause meldet einen Fehler.</p>
               <p>Ab 5 Sekunden Halten kann das Gerät ein Ausschalten erzwingen.</p>
             </article>
           </div>
@@ -149,7 +181,7 @@
             <p id="power-result" role="status">Einstellungen werden geladen …</p>
           </div>
         </form>
-        <article class="card stack-form system-power">
+        <article class="card stack-form section-gap">
           <h2>Gerät steuern</h2>
           <div class="inline-form">
             <button type="button" class="secondary" id="system-reboot">Neu starten</button>
@@ -170,14 +202,92 @@
       </section>
       <section id="events" aria-labelledby="events-title">
         <div class="section-head"><h1 id="events-title">Log-Ereignisse</h1></div>
-        <article class="card stack-form">
+        <article id="sicherheitsprotokoll" class="card stack-form" data-view-anchor aria-labelledby="events-title">
           <label for="event-category">Quelle</label>
           <select id="event-category">
             <option value="services">PelicanNAS-Dienste</option>
             <option value="warnings">Systemwarnungen und Fehler</option>
+            <option value="audit">Sicherheitsprotokoll</option>
           </select>
           <p id="event-result" role="status"></p>
           <ol id="event-list" class="system-events"></ol>
+        </article>
+      </section>
+      <section id="security" aria-labelledby="security-title" hidden>
+        <div class="section-head"><h1 id="security-title">Sicherheit</h1></div>
+        <div class="two-column-grid security-grid">
+          <article class="card">
+            <h2>Webkonto</h2>
+            <p id="security-account" role="status">Webkonto wird geladen …</p>
+            <details><summary>Passwort ändern</summary>
+              <form id="security-password" class="stack-form">
+                <label>Aktuelles Passwort<input name="current" type="password" autocomplete="current-password" maxlength="512" required></label>
+                <label>Neues Passwort<input name="next" type="password" autocomplete="new-password" minlength="12" maxlength="512" required></label>
+                <label>Neues Passwort wiederholen<input name="again" type="password" autocomplete="new-password" required></label>
+                <small>Nach dem Speichern ist auf allen Geräten eine neue Anmeldung erforderlich.</small>
+                <button>Passwort ändern</button>
+                <p id="security-password-result" role="status"></p>
+              </form>
+            </details>
+            <p class="section-gap"><a class="section-link" href="#connections"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-open-link"></use></svg>Angemeldete Benutzer</a></p>
+            <p><a class="section-link" href="#sicherheitsprotokoll"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-open-link"></use></svg>Sicherheitsprotokoll</a></p>
+          </article>
+          <article class="card">
+            <h2>MQTT-Zugang</h2>
+            <p id="security-broker" role="status">Verbindung wird geladen …</p>
+            <details><summary>Broker und Energieaktionen</summary>
+              <form id="security-mqtt" class="stack-form">
+                <fieldset id="mqtt-settings" disabled>
+                  <label>Broker<input name="host" autocomplete="off" spellcheck="false" maxlength="253" required></label>
+                  <label>Port<input name="port" type="number" min="1" max="65535" required></label>
+                  <label>Benutzername<input name="username" autocomplete="off" maxlength="128" required></label>
+                  <label>Broker-Passwort<input name="password" type="password" autocomplete="new-password" maxlength="512"></label>
+                  <label>Verbindungsschutz<select name="tlsMode">
+                    <option value="verify">TLS mit Zertifikatsprüfung</option>
+                    <option value="insecure">TLS ohne Zertifikatsprüfung</option>
+                    <option value="plain">Unverschlüsselt</option>
+                  </select></label>
+                  <label id="mqtt-ca-label">Vertrauenswürdige Zertifikate<select name="ca">
+                    <option value="keep">Vorhandene Einstellung behalten</option>
+                    <option value="system">System-Zertifikate verwenden</option>
+                    <option value="custom">Eigene CA hinterlegen</option>
+                  </select></label>
+                  <label id="mqtt-pem-label" hidden>CA-Zertifikat (PEM)<textarea name="caPem" rows="4" maxlength="8192" spellcheck="false"></textarea></label>
+                  <label id="mqtt-unsafe-label" class="switch" hidden><input name="confirmInsecure" type="checkbox"><span id="mqtt-unsafe-text">Verbindung ohne Prüfung der Broker-Identität zulassen</span></label>
+                  <label class="switch"><input name="powerEnabled" type="checkbox">Signierte Energieaktionen erlauben</label>
+                  <small id="mqtt-power-help"></small>
+                  <div class="inline-form">
+                    <button type="submit" class="secondary" value="test">Verbindung testen</button>
+                    <button type="submit" value="apply">Testen und übernehmen</button>
+                  </div>
+                </fieldset>
+                <p id="security-mqtt-result" role="status"></p>
+              </form>
+            </details>
+          </article>
+        </div>
+        <article class="card access-grid section-gap">
+          <h2 id="zugriffsrechte" data-view-anchor>Zugriffsrechte</h2>
+          <ul id="users-list" class="manage-list"></ul>
+          <form id="user-form" class="stack-form">
+            <label>Anmeldename <input id="user-name" pattern="[a-z][a-z0-9_\-]{1,23}" autocomplete="off" required></label>
+            <div class="inline-form">
+              <label class="switch"><input id="user-smb" type="checkbox" disabled>SMB</label>
+              <label class="switch"><input id="user-sftp" type="checkbox" disabled>SFTP</label>
+            </div>
+            <label>SMB-Passwort <input id="user-password" type="password" minlength="12" maxlength="128" autocomplete="new-password" disabled></label>
+            <div class="label-line"><label for="user-key">Öffentlicher SFTP-Schlüssel</label>
+              <span id="sftp-key-help" class="help-hint" data-help="SFTP-Schlüssel">Füge den öffentlichen OpenSSH-Schlüssel ein. Der private Schlüssel verbleibt auf dem Client.</span>
+            </div>
+            <textarea id="user-key" rows="2" maxlength="4096" spellcheck="false" aria-describedby="sftp-key-help" disabled></textarea>
+            <fieldset><legend>Rechte je Freigabe</legend>
+              <span class="help-hint" data-help="Freigaberechte">Lesen erlaubt das Öffnen und Kopieren von Dateien. Lesen und schreiben erlaubt zusätzlich Änderungen und das Löschen.</span>
+              <div id="rights-fields" class="stack-form"></div>
+            </fieldset>
+            <div class="inline-form"><button type="submit">Benutzer speichern</button>
+              <button id="new-user" type="button" class="secondary">Neuer Benutzer</button></div>
+          </form>
+          <p class="section-gap"><a class="section-link" href="#access"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-open-link"></use></svg>Dateifreigaben</a></p>
         </article>
       </section>
       <section id="storage" aria-labelledby="storage-title">
@@ -188,9 +298,9 @@
             <span id="smart-help" class="help-hint" data-help="SMART-Prüfung">Liest Gesundheitsdaten aus den Festplatten. Platten im Standby werden dabei übersprungen.</span>
           </div>
         </div>
-        <div id="disks" class="grid two-grid"></div>
+        <div id="disks" class="two-column-grid"></div>
         <h2 class="feature-title">USB-Volumes</h2>
-        <div id="storage-usb-volumes" class="grid two-grid"><p>USB-Volumes werden geladen …</p></div>
+        <div id="storage-usb-volumes" class="two-column-grid"><p>USB-Volumes werden geladen …</p></div>
         <h2 class="feature-title">SMART-Verlauf und Btrfs-Scrub</h2>
         <div id="storage-health-tools" class="feature-tools"></div>
       </section>
@@ -202,7 +312,7 @@
             <span id="replication-help" class="help-hint" data-help="Replikation">Überträgt den aktuellen Datenstand als Snapshot von SATA 1 auf SATA 2. Der eingestellte Zeitplan gilt weiter.</span>
           </div>
         </div>
-        <div class="grid two-grid">
+        <div class="two-column-grid">
           <article class="card">
             <h2>Zeitplan</h2>
             <form id="schedule">
@@ -233,7 +343,7 @@
             <ul id="snapshots-list" class="manage-list"></ul>
             <div id="snapshot-browser"></div>
           </article>
-          <div class="grid two-grid snapshot-details">
+          <div class="two-column-grid section-gap">
             <article class="card">
               <div class="label-line">
                 <h2>Aufbewahrung</h2>
@@ -248,7 +358,7 @@
               </form>
             </article>
             <article class="card">
-              <div class="card-head restore-head">
+              <div class="card-head">
                 <h2>Wiederherstellungsaufträge</h2>
                 <button id="snapshot-refresh" class="secondary" type="button">Status prüfen</button>
               </div>
@@ -259,7 +369,7 @@
       </section>
       <section id="access" aria-labelledby="access-title">
         <div class="section-head">
-          <div><h1 id="access-title">Dateifreigaben und Zugriffsrechte</h1>
+          <div><h1 id="access-title">Dateifreigaben</h1>
             <p>SMB 3.1.1 verschlüsselt auf Port 445. SFTP mit SSH-Schlüssel auf Port 2222.</p></div>
         </div>
         <article class="card">
@@ -273,7 +383,7 @@
           </form>
           <p id="service-status"></p>
         </article>
-        <div class="grid two-grid access-grid">
+        <div class="access-grid">
           <article class="card">
             <h2>Freigaben</h2>
             <ul id="shares-list" class="manage-list"></ul>
@@ -287,36 +397,55 @@
               <div class="inline-form"><button type="submit">Freigabe speichern</button>
                 <button id="new-share" type="button" class="secondary">Neue Freigabe</button></div>
             </form>
-          </article>
-          <article class="card">
-            <h2>Benutzer</h2>
-            <ul id="users-list" class="manage-list"></ul>
-            <form id="user-form" class="stack-form">
-              <label>Anmeldename <input id="user-name" pattern="[a-z][a-z0-9_\-]{1,23}" autocomplete="off" required></label>
-              <div class="inline-form">
-                <label class="switch"><input id="user-smb" type="checkbox" disabled>SMB</label>
-                <label class="switch"><input id="user-sftp" type="checkbox" disabled>SFTP</label>
-              </div>
-              <label>SMB-Passwort <input id="user-password" type="password" minlength="12" maxlength="128" autocomplete="new-password" disabled></label>
-              <div class="label-line"><label for="user-key">Öffentlicher SFTP-Schlüssel</label>
-                <span id="sftp-key-help" class="help-hint" data-help="SFTP-Schlüssel">Füge den öffentlichen OpenSSH-Schlüssel ein. Der private Schlüssel verbleibt auf dem Client.</span>
-              </div>
-              <textarea id="user-key" rows="2" maxlength="4096" spellcheck="false" aria-describedby="sftp-key-help" disabled></textarea>
-              <fieldset><legend>Rechte je Freigabe</legend>
-                <span class="help-hint" data-help="Freigaberechte">Lesen erlaubt das Öffnen und Kopieren von Dateien. Lesen und schreiben erlaubt zusätzlich Änderungen und das Löschen.</span>
-                <div id="rights-fields" class="stack-form"></div>
-              </fieldset>
-              <div class="inline-form"><button type="submit">Benutzer speichern</button>
-                <button id="new-user" type="button" class="secondary">Neuer Benutzer</button></div>
-            </form>
+            <p class="section-gap"><a class="section-link" href="#zugriffsrechte"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-open-link"></use></svg>Zugriffsrechte</a></p>
           </article>
         </div>
       </section>
       <section id="connections" aria-labelledby="connections-title">
-        <div class="section-head">
-          <div><h1 id="connections-title">Verbindungen</h1><p>SMB- und SFTP-Sitzungen sowie erlaubte Quellnetze.</p></div>
+        <div class="section-head"><h1 id="connections-title">Verbindungen</h1></div>
+        <div class="two-column-grid">
+          <article class="card">
+            <h2>SMB- und SFTP-Sitzungen</h2>
+            <p id="file-session-status" role="status">Verbindungen werden geladen …</p>
+            <ul id="file-sessions" class="manage-list"></ul>
+          </article>
+          <article class="card">
+            <h2>Angemeldete Benutzer</h2>
+            <p id="web-session-status" role="status">Websitzungen werden geladen …</p>
+            <ul id="security-sessions" class="manage-list"></ul>
+            <button id="security-revoke" type="button" class="secondary" disabled>Andere Sitzungen abmelden</button>
+            <p id="security-session-result" role="status"></p>
+          </article>
         </div>
-        <div id="sessions-tools" class="feature-tools"></div>
+      </section>
+      <section id="network" aria-labelledby="network-title" hidden>
+        <div class="section-head"><h1 id="network-title">Netzwerk</h1></div>
+        <p id="network-status" role="status">LAN-Daten werden geladen …</p>
+        <div class="two-column-grid">
+          <article class="card">
+            <h2>LAN-Verbindung</h2>
+            <dl id="lan-link"></dl>
+          </article>
+          <article class="card">
+            <h2>IP-Konfiguration</h2>
+            <dl id="lan-config"></dl>
+          </article>
+        </div>
+        <article id="ipv4-editor" class="card section-gap"></article>
+        <article class="card section-gap">
+          <div class="label-line">
+            <h2>Erlaubte Quellnetze</h2>
+            <span class="help-hint" data-help="Quellnetze">Lege fest, aus welchen IPv4-Netzen SMB und SFTP erreichbar sind. Erlaubt sind Heimnetze und localhost. Gib mehrere Netze in CIDR-Schreibweise an, getrennt durch Zeilenumbrüche, Leerzeichen oder Kommas.</span>
+          </div>
+          <form id="network-policy">
+            <fieldset id="network-fields" class="two-column-grid sessions-policy-form section-gap" disabled>
+              <label>SMB <textarea name="smb" rows="2" required spellcheck="false" autocomplete="off"></textarea></label>
+              <label>SFTP <textarea name="sftp" rows="2" required spellcheck="false" autocomplete="off"></textarea></label>
+              <button type="submit">Netze speichern</button>
+            </fieldset>
+          </form>
+          <p id="network-policy-status" role="status"></p>
+        </article>
       </section>
       <section id="usb" aria-labelledby="usb-title">
         <div class="section-head">
@@ -324,64 +453,59 @@
             <p>Eingebundene USB-Volumes stehen als Datenträger für Freigaben zur Auswahl.</p></div>
           <button id="scan-usb" type="button" class="secondary">USB neu erkennen</button>
         </div>
-        <div class="grid two-grid">
-          <article class="card">
-            <h2>Verbundene USB-Geräte</h2>
-            <ul id="usb-disks" class="manage-list"></ul>
-            <template id="usb-actions-template">
-              <details class="usb-actions">
-                <summary>Partitionen und Aktionen</summary>
-                <form class="stack-form">
-                  <label>Laufwerk oder Partition <select name="path" required></select></label>
-                  <div class="label-line"><label>Aktion</label>
-                    <span class="help-hint" data-control="action" data-help="USB-Aktionen">Btrfs und ext4 verwenden eigene Freigabeordner. Bei exFAT und NTFS umfasst eine Freigabe das gesamte Volume. Auswerfen hängt das Volume aus und schließt bei LUKS den verschlüsselten Container.</span>
-                  </div>
-                  <select name="action" required></select>
-                  <label hidden>Dateisystem <select name="filesystem">
-                    <option value="btrfs">Btrfs</option><option value="ext4">ext4</option>
-                  </select></label>
-                  <div class="stack-form usb-key-mode" hidden>
-                    <div class="label-line"><label>Schlüssel</label>
-                      <span class="help-hint" data-control="keyMode" data-help="LUKS-Schlüssel">LUKS verschlüsselt die Partition. Je nach Aktion öffnest oder schützt du das Volume mit einer eigenen Passphrase oder dem hinterlegten SMB-Schlüssel.</span>
-                    </div>
-                    <select name="keyMode"></select>
-                  </div>
-                  <label hidden>LUKS-Passphrase <input name="key" type="password" maxlength="256" autocomplete="off"></label>
-                  <label hidden>Zusätzliche LUKS-Passphrase <input name="newKey" type="password" minlength="12" maxlength="256" autocomplete="new-password"></label>
-                  <label hidden>Neue Passphrase wiederholen <input name="repeat" type="password" maxlength="256" autocomplete="new-password"></label>
-                  <label class="switch" hidden><input name="write" type="checkbox">
-                    <span>Schreibzugriff erlauben</span></label>
-                  <label class="switch" hidden><input name="autoMount" type="checkbox">
-                    <span>Beim NAS-Start und Anstecken automatisch einbinden</span></label>
-                  <div class="notice usb-confirmation" hidden>
-                    <p></p>
-                    <label>Gerätepfad zur Bestätigung <input name="confirm" type="text" autocomplete="off"></label>
-                  </div>
-                  <button type="submit">Ausführen</button>
-                  <details class="usb-report" hidden>
-                    <summary>NTFS-Prüfbericht</summary>
-                    <pre></pre>
-                  </details>
-                </form>
-              </details>
-            </template>
-            <template id="usb-power-template">
-              <form class="stack-form usb-power">
-                <label>Autosuspend-Einstellung <select name="mode">
-                  <option value="off">Aus</option><option value="auto">Automatisch</option>
+        <article class="card usb-workspace">
+          <h2>Geräte und Volumes</h2>
+          <ul id="usb-disks" class="manage-list"></ul>
+          <template id="usb-actions-template">
+            <details class="usb-actions">
+              <summary>Partitionen und Aktionen</summary>
+              <form class="stack-form">
+                <label>Laufwerk oder Partition <select name="path" required></select></label>
+                <div class="label-line"><label>Aktion</label>
+                  <span class="help-hint" data-control="action" data-help="USB-Aktionen">Btrfs und ext4 verwenden eigene Freigabeordner. Bei exFAT und NTFS umfasst eine Freigabe das gesamte Volume. Auswerfen hängt das Volume aus und schließt bei LUKS den verschlüsselten Container.</span>
+                </div>
+                <select name="action" required></select>
+                <label hidden>Dateisystem <select name="filesystem">
+                  <option value="btrfs">Btrfs</option><option value="ext4">ext4</option>
                 </select></label>
-                <label>Leerlaufzeit in Sekunden <input name="delay" type="number" min="0" max="2147483.647" step="0.001" required></label>
-                <p hidden>Ohne USB-Seriennummer gilt die Einstellung bis zum Abziehen.</p>
-                <button type="submit" class="secondary">Autosuspend speichern</button>
+                <div class="stack-form usb-key-mode" hidden>
+                  <div class="label-line"><label>Schlüssel</label>
+                    <span class="help-hint" data-control="keyMode" data-help="LUKS-Schlüssel">LUKS verschlüsselt die Partition. Je nach Aktion öffnest oder schützt du das Volume mit einer eigenen Passphrase oder dem hinterlegten SMB-Schlüssel.</span>
+                  </div>
+                  <select name="keyMode"></select>
+                </div>
+                <label hidden>LUKS-Passphrase <input name="key" type="password" maxlength="256" autocomplete="off"></label>
+                <label hidden>Zusätzliche LUKS-Passphrase <input name="newKey" type="password" minlength="12" maxlength="256" autocomplete="new-password"></label>
+                <label hidden>Neue Passphrase wiederholen <input name="repeat" type="password" maxlength="256" autocomplete="new-password"></label>
+                <label hidden>Anzeigename <input name="volumeLabel" maxlength="80"></label>
+                <label class="switch" hidden><input name="write" type="checkbox">
+                  <span>Schreibzugriff erlauben</span></label>
+                <label class="switch" hidden><input name="autoMount" type="checkbox">
+                  <span>Beim NAS-Start und Anstecken automatisch einbinden</span></label>
+                <div class="notice usb-confirmation" hidden>
+                  <p></p>
+                  <label>Gerätepfad zur Bestätigung <input name="confirm" type="text" autocomplete="off"></label>
+                </div>
+                <button type="submit">Ausführen</button>
+                <details class="usb-report" hidden>
+                  <summary>NTFS-Prüfbericht</summary>
+                  <pre></pre>
+                </details>
               </form>
-            </template>
-          </article>
-          <article class="card">
-            <h2>Registrierte USB-Volumes</h2>
-            <ul id="usb-volumes" class="manage-list"></ul>
-            <p><a href="#files">Dateien verwalten und Ordner übertragen</a></p>
-          </article>
-        </div>
+            </details>
+          </template>
+          <template id="usb-power-template">
+            <form class="stack-form usb-power">
+              <label>Autosuspend-Einstellung <select name="mode">
+                <option value="off">Aus</option><option value="auto">Automatisch</option>
+              </select></label>
+              <label>Leerlaufzeit in Sekunden <input name="delay" type="number" min="0" max="2147483.647" step="0.001" required></label>
+              <p hidden>Ohne USB-Seriennummer gilt die Einstellung bis zum Abziehen.</p>
+              <button type="submit" class="secondary">Autosuspend speichern</button>
+            </form>
+          </template>
+          <p><a class="section-link" href="#files"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-open-link"></use></svg>Dateien verwalten und Ordner übertragen</a></p>
+        </article>
       </section>
       <section id="files" aria-labelledby="files-title" hidden>
         <div class="section-head">
@@ -405,17 +529,19 @@
             </div>
             <div class="file-tools">
               <label class="file-search">
+                <svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-search"></use></svg>
                 <input id="files-filter" type="search" aria-label="Nach Namen filtern" placeholder="Nach Namen filtern"
                        maxlength="255" autocomplete="off">
               </label>
-              <button id="files-create-menu" class="file-create" type="button" aria-controls="files-create-popup"
-                      aria-expanded="false" disabled><span aria-hidden="true">+</span> Neu</button>
+              <button id="files-create-menu" class="button-with-icon" type="button" aria-controls="files-create-popup"
+                      aria-expanded="false" disabled><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-add"></use></svg>Neu<svg class="icon disclosure-icon" aria-hidden="true" focusable="false"><use href="#icon-down"></use></svg></button>
             </div>
           </div>
           <div id="files-bulk" class="file-bulk" hidden>
             <p id="files-selection" class="file-selection" aria-live="polite"></p>
             <div id="files-actions" class="file-actions" role="group" aria-label="Aktionen für die Auswahl">
               <button id="files-download" class="secondary" type="button" disabled>Herunterladen</button>
+              <button id="files-versions" class="secondary" type="button" hidden disabled>Vorgängerversionen</button>
               <button id="files-rename" class="secondary" type="button" disabled>Umbenennen</button>
               <button id="files-copy" class="secondary" type="button" disabled>Kopieren</button>
               <button id="files-move" class="secondary" type="button" disabled>Verschieben</button>
@@ -458,42 +584,53 @@
           <summary>Ordner übertragen</summary>
           <p id="transfer-message" class="message" role="status"></p>
           <form id="transfer-form" class="stack-form" hidden>
-            <div class="grid two-grid transfer-settings">
-              <label>Quellspeicher<select id="transfer-source-volume" required></select></label>
-              <label>Zielspeicher<select id="transfer-target-volume" required></select></label>
+            <div class="two-column-grid transfer-settings">
+              <label><span id="transfer-source-label">Quellspeicher</span><select id="transfer-source-volume" required></select></label>
+              <label><span id="transfer-target-label">Zielspeicher</span><select id="transfer-target-volume" required></select></label>
             </div>
-            <div class="grid two-grid">
+            <div class="two-column-grid">
               <div id="transfer-source">
-                <h3>Quellordner</h3>
+                <h3 id="transfer-source-heading">Quellordner</h3>
                 <p class="path"></p>
                 <button class="secondary transfer-up" type="button">Eine Ebene höher</button>
-                <ul class="manage-list" aria-label="Ordner in der Quelle"></ul>
+                <ul class="manage-list" aria-labelledby="transfer-source-heading"></ul>
                 <button class="secondary transfer-more" type="button" hidden>Weitere Ordner laden</button>
               </div>
               <div id="transfer-target">
-                <h3>Zielordner</h3>
+                <h3 id="transfer-target-heading">Zielordner</h3>
                 <p class="path"></p>
                 <div class="inline-form">
                   <button class="secondary transfer-up" type="button">Eine Ebene höher</button>
                   <button id="transfer-new" class="secondary" type="button">Neuer Ordner</button>
                 </div>
-                <ul class="manage-list" aria-label="Ordner im Ziel"></ul>
+                <ul class="manage-list" aria-labelledby="transfer-target-heading"></ul>
                 <button class="secondary transfer-more" type="button" hidden>Weitere Ordner laden</button>
               </div>
             </div>
             <label>Aktion<select id="transfer-mode" aria-describedby="transfer-mode-info">
-              <option value="copy">Kopieren</option>
-              <option value="sync">Synchronisieren</option>
-              <option value="move">Verschieben</option>
+              <option value="copy">1-Weg-Kopieren</option>
+              <option value="move">1-Weg-Verschieben</option>
+              <option value="bisync">2-Wege-Sync</option>
             </select></label>
             <p id="transfer-mode-info"></p>
+            <label id="transfer-copy-field">Kopierverhalten<select id="transfer-copy-strategy" aria-describedby="transfer-mode-info">
+              <option value="new">Neue Ordner anlegen</option>
+              <option value="merge">Vorhandene Zielordner abgleichen</option>
+              <option value="mirror">Ziel spiegeln</option>
+            </select></label>
+            <label>Bei Konflikten<select id="transfer-conflict-policy"></select></label>
+            <label id="transfer-verify-field" class="inline-form" hidden>
+              <input id="transfer-verify" type="checkbox"> SHA-256 vergleichen und Hashbericht erstellen
+            </label>
             <div class="inline-form">
-              <button id="transfer-submit" type="submit" disabled>Kopieren</button>
+              <button id="transfer-submit" type="submit" disabled>1-Weg-Kopieren</button>
               <button id="transfer-save" type="button" class="secondary" disabled>Automatischen Job einrichten</button>
               <button id="transfer-cancel-edit" type="button" class="quiet" hidden>Bearbeitung beenden</button>
             </div>
           </form>
           <p id="transfer-job" class="message" role="status" hidden></p>
+          <button type="button" class="secondary" id="transfer-show-conflicts" hidden>Konflikte ansehen</button>
+          <a id="transfer-report" hidden>Hashbericht herunterladen</a>
           <div id="transfer-run-controls" class="inline-form" hidden>
             <button type="button" class="secondary" id="transfer-pause">Pausieren</button>
             <button type="button" class="secondary" id="transfer-resume" hidden>Fortsetzen</button>
@@ -505,6 +642,15 @@
           <p id="transfer-jobs-message" class="message" role="status"></p>
           <ul id="transfer-jobs-list" class="manage-list"></ul>
         </details>
+        <details id="transfer-conflicts-panel" class="card feature-tools">
+          <summary>Transferkonflikte</summary>
+          <p id="transfer-conflicts-message" class="message" role="status"></p>
+          <ul id="transfer-conflicts-list" class="manage-list"></ul>
+          <div class="inline-form">
+            <button type="button" class="secondary" id="transfer-conflicts-refresh">Aktualisieren</button>
+            <button type="button" class="secondary" id="transfer-conflicts-more" hidden>Weitere Konflikte laden</button>
+          </div>
+        </details>
       </section>
       <section id="cloud" aria-labelledby="cloud-title" hidden>
         <div class="section-head">
@@ -514,7 +660,7 @@
         <article class="card">
           <p id="cloud-message" class="message" role="status"></p>
           <ul id="cloud-connections" class="manage-list"></ul>
-          <p><a href="#files">Dateien verwalten und Ordner übertragen</a></p>
+          <p><a class="section-link" href="#files"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-open-link"></use></svg>Dateien verwalten und Ordner übertragen</a></p>
         </article>
       </section>
       <p id="message" class="message" role="status" aria-live="polite"></p>
@@ -622,6 +768,7 @@
       <p id="transfer-schedule-summary"></p>
       <label>Jobname <input id="transfer-job-name" maxlength="80" required></label>
       <label>Zeitplan <select id="transfer-frequency">
+        <option value="minutely" hidden>Jede Minute</option>
         <option value="daily">Täglich</option>
         <option value="weekly">Wöchentlich</option>
         <option value="none">Ohne Zeitplan</option>
@@ -643,12 +790,36 @@
     </form>
   </dialog>
   <form id="logout-form" action="/logout" method="post"></form>
+  <dialog id="usb-name-dialog" class="name-dialog" aria-labelledby="usb-name-title">
+    <form id="usb-name-form" class="stack-form">
+      <h2 id="usb-name-title">USB-Volume umbenennen</h2>
+      <label>Anzeigename <input id="usb-name" maxlength="80" required autofocus></label>
+      <p id="usb-name-error" class="message error" role="alert"></p>
+      <div class="inline-form">
+        <button type="submit">Speichern</button>
+        <button id="usb-name-cancel" class="quiet" type="button">Abbrechen</button>
+      </div>
+    </form>
+  </dialog>
   <input id="files-input" type="file" multiple hidden>
   <div id="files-create-popup" class="file-popup" role="group" aria-label="Neu" hidden>
     <button id="files-upload" class="quiet" type="button">Dateien hochladen</button>
     <button id="files-new" class="quiet" type="button">Neuer Ordner</button>
   </div>
   <div id="files-row-popup" class="file-popup" role="group" aria-label="Dateiaktionen" hidden></div>
+  <dialog id="files-versions-dialog" class="name-dialog file-versions-dialog" aria-labelledby="files-versions-title">
+    <div class="stack-form">
+      <h2 id="files-versions-title">Vorgängerversionen</h2>
+      <p id="files-versions-path"></p>
+      <p id="files-versions-state" class="message" role="status"></p>
+      <ul id="files-versions-list" class="file-versions-list" aria-label="Wiederherstellungspunkte" hidden></ul>
+      <p id="files-versions-restore-state" class="message" role="status" hidden></p>
+      <div class="inline-form">
+        <button id="files-versions-more" class="secondary" type="button" hidden>Weitere Snapshots prüfen</button>
+        <form method="dialog"><button class="secondary" type="submit" autofocus>Schließen</button></form>
+      </div>
+    </div>
+  </dialog>
   <dialog id="files-dialog" class="name-dialog" aria-labelledby="files-dialog-title">
     <form id="files-name-form" class="stack-form" method="dialog">
       <h2 id="files-dialog-title"></h2>

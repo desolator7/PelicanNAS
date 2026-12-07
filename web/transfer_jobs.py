@@ -10,14 +10,16 @@ import stat
 import subprocess
 import sys
 import time
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import cloud
 import transfer
+import transfer_report
 import usb
+import usb_operations
 from nas_common import Conflict, command, load, locked, save
 
 DIRECTORY = Path("/etc/pelicannas/transfer-jobs")
@@ -49,15 +51,21 @@ def lock_state():
 
 def current():
     data = state()
+    run = None
     if data["boot"] != BOOT:
         run = data["active"] or (data["queue"][0] if data["queue"] else None)
         if run:
-            return {**run, "state": "interrupted", "error": "Das NAS wurde während des Auftrags neu gestartet."}
-    if data["active"]:
-        return active_status(data)
-    if data["queue"]:
-        return data["queue"][0]
-    return next(reversed(data["paused"].values()), data["latest"])
+            run = {**run, "state": "interrupted", "error": "Das NAS wurde während des Auftrags neu gestartet."}
+    if run is None:
+        if data["active"]:
+            run = active_status(data)
+        elif data["queue"]:
+            run = data["queue"][0]
+        else:
+            run = next(reversed(data["paused"].values()), data["latest"])
+    if run and data.get("manualReport"):
+        return {**run, "manualReport": data["manualReport"]}
+    return run
 
 
 def active_status(data):
@@ -100,6 +108,8 @@ def result(data, run, state, error=None):
     run.update(state=state, finished=int(time.time()))
     if run["savedJob"]:
         data["last"][run["savedJob"]] = run
+    elif run.get("hashReport"):
+        data["manualReport"] = run["id"]
     data["latest"] = run
     if error:
         run["error"] = error
@@ -124,14 +134,14 @@ def make_run(fields, trigger, *, identity=None, label=None):
            "label": label, "completed": 0, "missing": 0, "skipped": 0, "submitted": int(time.time())}
     if is_onedrive_copy(run):
         run["canControl"] = True
-    if identity and fields["mode"] in ("copy", "move"):
+    if identity and fields["mode"] in ("copy", "move") and not transfer.reconcile_mode(fields):
         stamp = datetime.now(ZONE).strftime("%Y-%m-%d_%H-%M-%S")
         run["dated"] = f"{stamp}_{run['id']}"
     return run
 
 
 def is_onedrive_copy(run):
-    return (run["mode"] == "copy" and run["targetVolume"] == "sata"
+    return (run["mode"] == "copy" and not transfer.reconcile_mode(run) and run["targetVolume"] == "sata"
             and cloud.is_cloud(run["sourceVolume"])
             and cloud.registry().get(run["sourceVolume"], {}).get("provider") == "onedrive")
 
@@ -208,6 +218,12 @@ def submit(fields):
     with lock_state():
         data = state()
         recover_boot(data)
+        decision = fields.get("resolution")
+        if decision and any(
+            run and run.get("resolution", {}).get("id") == decision["id"]
+            for run in (data["active"], *data["queue"])
+        ):
+            raise Conflict("Für diesen Konflikt wartet bereits eine Entscheidung.")
         if len(data["queue"]) >= MAX_QUEUE:
             raise Conflict("Die Warteschlange für Ordnertransfers ist voll.")
         run = make_run(fields, "manual")
@@ -215,6 +231,20 @@ def submit(fields):
         store(data)
     kick()
     return run
+
+
+def submit_resolution(fields):
+    import transfer_conflicts
+
+    if fields.get("confirmed") is not True:
+        raise ValueError("Bitte die Konfliktentscheidung bestätigen.")
+    conflict = transfer_conflicts.lookup(fields.get("id"), fields.get("revision"))
+    choice = fields.get("choice")
+    if choice not in conflict["choices"]:
+        raise ValueError("Diese Konfliktentscheidung ist nicht verfügbar.")
+    job = transfer.definition(conflict["job"], confirmed=False)
+    job["resolution"] = {"id": conflict["id"], "revision": conflict["revision"], "choice": choice}
+    return submit(job)
 
 
 def job_status(data=None):
@@ -237,10 +267,11 @@ def schedule_fields(fields, selected):
     if not label:
         raise ValueError("Bitte einen Jobnamen eingeben.")
     enabled, on_usb, frequency = fields.get("enabled"), fields.get("onUsb"), fields.get("frequency")
-    if type(enabled) is not bool or type(on_usb) is not bool or frequency not in ("none", "daily", "weekly"):
+    frequencies = ("none", "daily", "weekly", "minutely") if transfer.reconcile_mode(selected) else ("none", "daily", "weekly")
+    if type(enabled) is not bool or type(on_usb) is not bool or frequency not in frequencies:
         raise ValueError("Ungültige Automatik-Einstellung.")
     clock, weekday = fields.get("time"), fields.get("weekday")
-    if frequency != "none" and (not isinstance(clock, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", clock)):
+    if frequency in ("daily", "weekly") and (not isinstance(clock, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", clock)):
         raise ValueError("Bitte eine gültige Uhrzeit eingeben.")
     if frequency == "weekly" and (type(weekday) is not int or not 0 <= weekday <= 6):
         raise ValueError("Bitte einen Wochentag auswählen.")
@@ -249,11 +280,14 @@ def schedule_fields(fields, selected):
     if on_usb and not any(transfer.usb_volume(selected[key]) for key in ("sourceVolume", "targetVolume")):
         raise ValueError("Für den Anschluss-Auslöser muss ein USB-Volume beteiligt sein.")
     return {"label": label, "enabled": enabled, "onUsb": on_usb, "frequency": frequency,
-            "time": clock if frequency != "none" else None, "weekday": weekday if frequency == "weekly" else None}
+            "time": clock if frequency in ("daily", "weekly") else None, "weekday": weekday if frequency == "weekly" else None}
 
 
 def make_saved_run(identity, job, trigger):
     fields = {key: job[key] for key in ("sourceVolume", "targetVolume", "mode", "source", "target", "folders")}
+    for key in ("verify", "copyStrategy", "conflictPolicy"):
+        if key in job:
+            fields[key] = job[key]
     return make_run(fields, trigger, identity=identity, label=job["label"])
 
 
@@ -276,9 +310,13 @@ def change(fields):
             raise Conflict("Der Transferjob wurde inzwischen entfernt.")
         if action == "save":
             selected = transfer.definition(fields, confirmed=False)
-            changed = not old or any(old[key] != value for key, value in selected.items())
-            if selected["mode"] == "move" and changed and fields.get("confirmed") is not True:
-                raise ValueError("Bitte das automatische Verschieben bestätigen.")
+            if old and selected["mode"] == "move" and "verify" in old:
+                selected.setdefault("verify", old["verify"])
+            changed = not old or any(old.get(key) != selected.get(key) for key in (
+                "mode", "source", "target", "sourceVolume", "targetVolume", "folders", "copyStrategy", "conflictPolicy"
+            )) or bool(old.get("verify")) != bool(selected.get("verify"))
+            if transfer.needs_confirmation(selected) and changed and fields.get("confirmed") is not True:
+                raise ValueError("Bitte die automatische Transferaktion mit Löschungen bestätigen.")
             if identity and changed and pending_job(data, identity):
                 raise Conflict("Warte mit der Änderung, bis der laufende Auftrag beendet ist.")
             if not old and len(data["jobs"]) >= MAX_JOBS:
@@ -310,6 +348,28 @@ def change(fields):
     return job_status(data)
 
 
+def uses_usb(job):
+    return any(transfer.usb_volume(job[key]) for key in ("sourceVolume", "targetVolume"))
+
+
+def cancel_usb_waiting():
+    with lock_state():
+        data = state()
+        changed = recover_boot(data)
+        for run in data["queue"][:]:
+            if uses_usb(run):
+                data["queue"].remove(run)
+                result(data, run, "cancelled")
+                changed = True
+        for identity, run in list(data["paused"].items()):
+            if uses_usb(run):
+                del data["paused"][identity]
+                result(data, run, "cancelled")
+                changed = True
+        if changed:
+            store(data)
+
+
 def mounted_usb(job):
     return all(not transfer.usb_volume(volume) or usb.mountpoint(volume)
                for volume in (job["sourceVolume"], job["targetVolume"]))
@@ -319,7 +379,9 @@ def enqueue_automatic(data, identity, job, trigger):
     if pending_job(data, identity):
         return
     run = make_saved_run(identity, job, trigger)
-    if not mounted_usb(job):
+    if uses_usb(job) and usb_operations.ejecting():
+        result(data, run, "cancelled")
+    elif not mounted_usb(job):
         result(data, run, "skipped", "Ein USB-Volume ist nicht eingebunden.")
     elif len(data["queue"]) >= MAX_QUEUE:
         result(data, run, "skipped", "Die Warteschlange für Ordnertransfers ist voll.")
@@ -335,7 +397,8 @@ def tick(now=None):
         data = state()
         changed = recover_boot(data)
         for identity, job in data["jobs"].items():
-            if (not job["enabled"] or job["frequency"] == "none" or job["time"] != clock
+            if (not job["enabled"] or job["frequency"] == "none"
+                    or job["frequency"] != "minutely" and job["time"] != clock
                     or job["frequency"] == "weekly" and job["weekday"] != now.weekday()
                     or data["calendar"].get(identity) == occurrence):
                 continue
@@ -390,6 +453,57 @@ def progress(run):
         store(data)
 
 
+def execute_run(run):
+    with ExitStack() as stack:
+        report = None
+        finish, error = "done", None
+        try:
+            # Let any file mutation that started before this run finish before opening the volumes.
+            with locked(wait=True):
+                pass
+            if run["trigger"] != "manual":
+                try:
+                    prepare(run)
+                except (Conflict, OSError, subprocess.SubprocessError) as exc:
+                    return "skipped", str(exc) if isinstance(exc, Conflict) else "Ein Speicher ist nicht verfügbar."
+            if run.get("verify"):
+                report = stack.enter_context(transfer_report.create(run))
+                transfer.execute(run, progress, report)
+            else:
+                transfer.execute(run, progress)
+            if run["missing"] == len(run["folders"]):
+                message = ("Keiner der ausgewählten Ordner ist auf einem der Speicher vorhanden."
+                           if run["mode"] == "bisync" else "Keiner der ausgewählten Quellordner ist vorhanden.")
+                finish, error = "skipped", message
+        except transfer.TransferControl as exc:
+            if run["completed"] == len(run["folders"]):
+                finish = "done"
+            elif str(exc) == "pause":
+                finish = "paused"
+            else:
+                finish = "cancelled"
+                if run.get("resume"):
+                    try:
+                        remove_partial(run)
+                    except (Conflict, OSError):
+                        finish, error = "failed", "Der Zwischenordner konnte nicht sicher entfernt werden."
+        except usb_operations.Interrupted:
+            finish = "cancelled"
+        except (Conflict, OSError, subprocess.SubprocessError, EOFError, RecursionError, ValueError) as exc:
+            finish = "conflict" if run.get("conflicts") else "failed"
+            if isinstance(exc, (Conflict, EOFError, ValueError)):
+                error = str(exc)
+            elif isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT):
+                error = "Ein Speicher hat nicht genug freien Platz."
+            else:
+                error = "Der Transferdienst konnte den Ordner nicht übertragen."
+            print("PelicanNAS-Ordnertransfer:", error, file=sys.stderr)
+        if report is not None:
+            report.record({"state": finish, "completedFolders": run["completed"], "error": error})
+            report.sync()
+        return finish, error
+
+
 def worker():
     with lock_state():
         data = state()
@@ -417,42 +531,13 @@ def worker():
             data["requested"] = {}
             data["active"] = run
             store(data)
-        finish, error = "done", None
         try:
-            # Let any file mutation that started before this run finish before opening the volumes.
-            with locked(wait=True):
-                pass
-            if run["trigger"] != "manual":
-                try:
-                    prepare(run)
-                except (Conflict, OSError, subprocess.SubprocessError) as exc:
-                    finish = "skipped"
-                    error = str(exc) if isinstance(exc, Conflict) else "Ein Speicher ist nicht verfügbar."
-            if finish != "skipped":
-                transfer.execute(run, progress)
-                if run["missing"] == len(run["folders"]):
-                    finish, error = "skipped", "Keiner der ausgewählten Quellordner ist vorhanden."
-        except transfer.TransferControl as exc:
-            if run["completed"] == len(run["folders"]):
-                finish = "done"
-            elif str(exc) == "pause":
-                finish = "paused"
-            else:
-                finish = "cancelled"
-                if run.get("resume"):
-                    try:
-                        remove_partial(run)
-                    except (Conflict, OSError):
-                        finish, error = "failed", "Der Zwischenordner konnte nicht sicher entfernt werden."
-        except (Conflict, OSError, subprocess.SubprocessError, EOFError, RecursionError, ValueError) as exc:
-            finish = "failed"
-            if isinstance(exc, (Conflict, EOFError, ValueError)):
-                error = str(exc)
-            elif isinstance(exc, OSError) and exc.errno in (errno.ENOSPC, errno.EDQUOT):
-                error = "Auf dem Ziel ist nicht genug Speicherplatz verfügbar."
-            else:
-                error = "Der Kopierdienst konnte den Ordner nicht übertragen."
-            print("PelicanNAS-Ordnertransfer:", error, file=sys.stderr)
+            with usb_operations.operation() if uses_usb(run) else nullcontext():
+                finish, error = execute_run(run)
+        except (usb_operations.Ejecting, usb_operations.Interrupted):
+            finish, error = "cancelled", None
+        except OSError:
+            finish, error = "failed", "Der Hashbericht konnte nicht gespeichert werden."
         with lock_state():
             data = state()
             if finish == "paused":
@@ -463,6 +548,10 @@ def worker():
             data["active"] = None
             data["requested"] = {}
             store(data)
+            try:
+                transfer_report.prune(data)
+            except OSError as exc:
+                print("PelicanNAS-Ordnertransfer: Hashberichte konnten nicht aufgeräumt werden.", exc, file=sys.stderr)
             (RUNTIME / "progress.json").unlink(missing_ok=True)
 
 

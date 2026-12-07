@@ -10,6 +10,12 @@
   const more = el('files-more');
   const empty = el('files-empty');
   const dialog = el('files-dialog');
+  const versionsDialog = el('files-versions-dialog');
+  const versionsList = el('files-versions-list');
+  const versionsMore = el('files-versions-more');
+  const snapshotClock = new Intl.DateTimeFormat('de-DE', {
+    dateStyle: 'medium', timeStyle: 'medium', timeZone: clock.resolvedOptions().timeZone,
+  });
   const rowPopup = el('files-row-popup');
   const createMenu = el('files-create-menu');
   const selected = new Map();
@@ -27,6 +33,8 @@
   let filterTimer;
   let nameAction;
   let openMenu;
+  let versionView;
+  let versionRestore;
 
   function locationFields() {
     return { volume: volume.value, path: path.join('/') };
@@ -62,6 +70,8 @@
     el('files-restore').disabled = !writable || !entries.length;
     el('files-purge').disabled = !writable || !entries.length;
     el('files-download').disabled = disabled || inTrash || !entries.length;
+    el('files-versions').hidden = inTrash || volume.value !== 'sata';
+    el('files-versions').disabled = disabled || entries.length !== 1;
     el('files-trash').disabled = pending;
     el('files-download').textContent = entries.length > 1 || entries[0]?.folder
       ? 'Als ZIP herunterladen' : 'Herunterladen';
@@ -105,14 +115,147 @@
     el('files-placement-text').textContent = `${copy ? 'Kopieren' : 'Verschieben'} · ${count}. ${instruction}`;
   }
 
-  function downloadLink(names) {
-    const query = new URLSearchParams(locationFields());
-    for (const name of names) query.append('name', name);
+  function fileDownload(url) {
     const link = document.createElement('a');
-    link.href = `${endpoint}/download?${query}`;
+    link.href = url;
     link.target = '_blank';
     link.rel = 'noopener';
     return link;
+  }
+
+  function downloadLink(names) {
+    const query = new URLSearchParams(locationFields());
+    for (const name of names) query.append('name', name);
+    return fileDownload(`${endpoint}/download?${query}`);
+  }
+
+  function versionRestoreButton(view, fields, snapshotLabel, replace = false) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = replace ? 'secondary file-danger' : 'secondary';
+    button.textContent = replace ? 'Aktuelle Datei ersetzen' : 'Als Kopie wiederherstellen';
+    button.disabled = view.readOnly || Boolean(versionRestore);
+    button.addEventListener('click', () => {
+      if (replace && !window.confirm(`„${fields.name}“ durch den Stand vom ${snapshotLabel} ersetzen? Der bisherige Stand kommt in den Papierkorb.`)) return;
+      restoreVersion(view, fields, replace);
+    });
+    return button;
+  }
+
+  function renderVersion(view, version) {
+    const row = document.createElement('li');
+    const info = document.createElement('dl');
+    info.className = 'file-version-info';
+    const snapshotLabel = version.createdAt ? snapshotClock.format(new Date(version.createdAt)) : version.generation;
+    for (const [label, value] of [
+      ['Snapshot vom', snapshotLabel],
+      ['Größe', version.folder ? '–' : displaySize(version.size)],
+      ['Geändert', clock.format(version.modified)],
+    ]) {
+      const field = document.createElement('div');
+      const term = document.createElement('dt');
+      term.textContent = label;
+      const detail = document.createElement('dd');
+      detail.textContent = value;
+      field.append(term, detail);
+      info.append(field);
+    }
+    const fields = { ...view.fields, generation: version.generation };
+    const actions = document.createElement('div');
+    actions.className = 'file-version-actions';
+    const download = fileDownload(`${endpoint}/versions/download?${new URLSearchParams(fields)}`);
+    download.className = 'button-link secondary';
+    download.textContent = version.folder ? 'Als ZIP herunterladen' : 'Herunterladen';
+    download.title = version.source === 'replica' ? 'Snapshot auf SATA 2' : 'Snapshot auf SATA 1';
+    actions.append(download, versionRestoreButton(view, fields, snapshotLabel));
+    if (view.replaceable && !version.folder) actions.append(versionRestoreButton(view, fields, snapshotLabel, true));
+    row.append(info, actions);
+    versionsList.append(row);
+  }
+
+  async function loadVersions(view) {
+    const state = el('files-versions-state');
+    const query = new URLSearchParams({ ...view.fields, after: view.after });
+    versionsMore.disabled = true;
+    state.hidden = false;
+    state.textContent = 'Snapshots werden geprüft …';
+    state.classList.remove('error');
+    try {
+      const result = await request(`${endpoint}/versions?${query}`);
+      if (versionView !== view || !versionsDialog.open) return;
+      view.after = result.next || '';
+      view.readOnly ||= !result.mounts.data;
+      for (const version of result.versions) renderVersion(view, version);
+      setRestoreButtons();
+      versionsList.hidden = !versionsList.children.length;
+      versionsMore.hidden = !result.next;
+      versionsMore.textContent = 'Weitere Snapshots prüfen';
+      state.textContent = !result.mounts.data && !result.mounts.replica ? 'Kein Snapshot-Datenträger verfügbar.'
+        : !result.mounts.replica ? 'SATA 2 ist derzeit nicht verfügbar.'
+        : versionsList.hidden ? (result.next ? 'In den geprüften Snapshots fehlt dieser Pfad.'
+          : 'Für diesen Pfad sind keine Vorgängerversionen vorhanden.') : '';
+      state.hidden = !state.textContent;
+    } catch (error) {
+      if (versionView !== view || !versionsDialog.open) return;
+      state.textContent = error.message;
+      state.classList.add('error');
+      versionsMore.textContent = 'Erneut versuchen';
+      versionsMore.hidden = false;
+    } finally {
+      if (versionView === view && versionsDialog.open) versionsMore.disabled = false;
+    }
+  }
+
+  function showVersions(entry) {
+    const view = { fields: { ...locationFields(), name: entry.name }, readOnly, after: '',
+      replaceable: !entry.folder && !entry.protected };
+    versionView = view;
+    el('files-versions-path').textContent = '/' + [view.fields.path, entry.name].filter(Boolean).join('/');
+    el('files-versions-restore-state').hidden = true;
+    versionsList.replaceChildren();
+    versionsList.hidden = true;
+    versionsMore.hidden = true;
+    versionsDialog.showModal();
+    loadVersions(view);
+  }
+
+  function setRestoreButtons() {
+    for (const button of versionsList.querySelectorAll('button')) {
+      button.disabled = versionView.readOnly || Boolean(versionRestore);
+    }
+  }
+
+  async function restoreVersion(view, fields, replace) {
+    if (versionRestore || view.readOnly) return;
+    const state = el('files-versions-restore-state');
+    const showRestore = (text, error = false) => {
+      if (versionView === view && versionsDialog.open) {
+        state.hidden = false;
+        state.textContent = text;
+        state.classList.toggle('error', error);
+      }
+      if (visible()) notice(error ? '' : text, error ? [{ name: fields.name, error: text }] : []);
+    };
+    versionRestore = view;
+    setRestoreButtons();
+    showRestore(replace ? 'Datei wird ersetzt …' : 'Kopie wird wiederhergestellt …');
+    try {
+      let job = await request(endpoint, { ...fields, action: 'version-restore', ...(replace && { replace: true, confirmed: true }) });
+      while (job.state === 'queued' || job.state === 'running') {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        job = await request(`${endpoint}/versions/restore?${new URLSearchParams({ id: job.id })}`);
+      }
+      if (job.state !== 'done') throw new Error(job.error || 'Die Wiederherstellung ist fehlgeschlagen.');
+      const skipped = job.skipped ? ` · ${job.skipped} Links, Spezialdateien oder interne Einträge übersprungen.` : '';
+      showRestore(replace ? `„${job.name}“ ersetzt. Der bisherige Stand liegt im Papierkorb.`
+        : `Kopie „${job.name}“ wiederhergestellt.${skipped}`);
+      if (visible() && !pending && !inTrash && volume.value === 'sata' && path.join('/') === fields.path) await load();
+    } catch (error) {
+      showRestore(error.message, true);
+    } finally {
+      versionRestore = undefined;
+      if (versionsDialog.open) setRestoreButtons();
+    }
   }
 
   function closePopup(restoreFocus = false) {
@@ -170,6 +313,7 @@
       link.textContent = entry.folder ? 'Als ZIP herunterladen' : 'Herunterladen';
       link.addEventListener('click', () => closePopup(true));
       rowPopup.replaceChildren(link);
+      if (volume.value === 'sata') rowPopup.append(menuButton('Vorgängerversionen', () => showVersions(entry)));
       if (!readOnly) {
         rowPopup.append(menuButton('Kopieren', () => startPlacement('copy', single)));
         if (!entry.protected) {
@@ -232,9 +376,7 @@
     });
     row.insertCell().append(check);
     const nameCell = row.insertCell();
-    const glyph = document.createElement('span');
-    glyph.className = entry.folder ? 'file-glyph is-folder' : 'file-glyph';
-    glyph.setAttribute('aria-hidden', 'true');
+    const glyph = createIcon(entry.folder ? 'files' : 'file');
     const label = document.createElement('span');
     label.textContent = entry.name;
     let open;
@@ -259,7 +401,14 @@
       nameCell.append(open);
     }
     row.insertCell().textContent = entry.error || entry.folder ? '–' : displaySize(entry.size);
-    row.insertCell().textContent = entry.error ? '–' : clock.format(entry.modified);
+    const modified = entry.error ? '–' : clock.format(entry.modified);
+    row.insertCell().textContent = modified;
+    if (!entry.error) {
+      const mobileTime = document.createElement('small');
+      mobileTime.className = 'file-mobile-time';
+      mobileTime.textContent = `${inTrash ? 'Gelöscht' : 'Geändert'} ${modified}`;
+      nameCell.append(mobileTime);
+    }
     const actions = row.insertCell();
     if (entry.error) {
       rows.set(key, { entry, row, check });
@@ -268,7 +417,7 @@
     const trigger = document.createElement('button');
     trigger.className = 'quiet file-row-trigger';
     trigger.type = 'button';
-    trigger.textContent = '⋯';
+    trigger.append(createIcon('more'));
     trigger.setAttribute('aria-label', `Aktionen für ${entry.name}`);
     trigger.setAttribute('aria-expanded', 'false');
     trigger.setAttribute('aria-controls', rowPopup.id);
@@ -475,6 +624,8 @@
     controls();
   });
   el('files-download').addEventListener('click', () => downloadLink(selected.keys()).click());
+  el('files-versions').addEventListener('click', () => showVersions(selected.values().next().value));
+  versionsMore.addEventListener('click', () => loadVersions(versionView));
   el('files-new').addEventListener('click', () => {
     closePopup(true);
     nameDialog('mkdir');

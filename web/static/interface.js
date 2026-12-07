@@ -21,7 +21,10 @@ function placeNavigation() {
 }
 
 function showView(focus = false) {
-  const match = links.find((link) => link.hash === location.hash) || links[0];
+  const target = document.getElementById(location.hash.slice(1));
+  const anchor = target?.matches('[data-view-anchor]') ? target : null;
+  const hash = anchor ? '#' + anchor.closest('main > section').id : location.hash;
+  const match = links.find((link) => link.hash === hash) || links[0];
   const view = document.getElementById(match.hash.slice(1));
   for (const link of links) {
     document.getElementById(link.hash.slice(1)).hidden = link !== match;
@@ -31,9 +34,10 @@ function showView(focus = false) {
   document.getElementById('current-group').textContent = match.parentElement.querySelector('p').textContent;
   document.title = `${view.querySelector('h1').textContent} | PelicanNAS`;
   toggleMenu(false);
-  if (focus) {
-    if (view !== currentView) window.scrollTo(0, 0);
-    const heading = view.querySelector('h1');
+  if (focus || anchor) {
+    if (anchor) anchor.scrollIntoView();
+    else if (view !== currentView || target === view) window.scrollTo(0, 0);
+    const heading = anchor || view.querySelector('h1');
     heading.tabIndex = -1;
     heading.focus({ preventScroll: true });
   }
@@ -65,6 +69,18 @@ showView();
 let activeHelp;
 let helpCount = 0;
 
+function createIcon(name) {
+  const namespace = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(namespace, 'svg');
+  svg.setAttribute('class', 'icon');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  const use = document.createElementNS(namespace, 'use');
+  use.setAttribute('href', `#icon-${name}`);
+  svg.append(use);
+  return svg;
+}
+
 function prepareHelp(hint) {
   hint.id ||= `tooltip-${++helpCount}`;
   hint.className = 'tooltip';
@@ -76,9 +92,7 @@ function prepareHelp(hint) {
   const trigger = document.createElement('button');
   trigger.className = 'help-trigger';
   trigger.type = 'button';
-  const mark = document.createElement('span');
-  mark.textContent = '?';
-  trigger.append(mark);
+  trigger.append(createIcon('help'));
   trigger.setAttribute('aria-label', `Hilfe zu ${hint.dataset.help}`);
   trigger.setAttribute('aria-describedby', hint.id);
   trigger.setAttribute('aria-expanded', 'false');

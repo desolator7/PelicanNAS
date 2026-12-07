@@ -20,6 +20,7 @@ import storage_health
 import transfer
 import transfer_jobs
 import usb
+import usb_operations
 import cloud
 from nas_common import Conflict, atomic_write, locked
 
@@ -109,6 +110,24 @@ def schedule():
             "active": timer.get("ActiveState") == "active", "next": next_run}
 
 
+def drive_counts():
+    """Count physical disks and mounts without probing file system signatures."""
+    try:
+        result = command("lsblk", "--json", "--tree", "--properties-by", "udev",
+                         "-o", "NAME,TYPE,TRAN,MOUNTPOINTS", timeout=3)
+        devices = json.loads(result.stdout)["blockdevices"]
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        return None
+
+    def mounted(device):
+        return any(device.get("mountpoints") or ()) or any(map(mounted, device.get("children", ())))
+
+    disks = [device for device in devices if device["type"] == "disk"]
+    usb_disks = [device for device in disks if device["tran"] == "usb"]
+    return {"sata": sum(device["tran"] == "sata" for device in disks),
+            "usb": len(usb_disks), "usbMounted": sum(map(mounted, usb_disks))}
+
+
 def status():
     state = unit_state(REPLICATION, "ActiveState", "Result")
     history = command("journalctl", "-u", REPLICATION, "--no-pager", "--reverse", "-o", "cat", "-n", "8",
@@ -123,7 +142,7 @@ def status():
     return {"hostname": socket.gethostname(), "model": read("/proc/device-tree/model").rstrip("\0"),
             "os": os_label, "kernel": os.uname().release, "arch": os.uname().machine,
             "uptime": int(float(uptime)), "system_space": capacity("/"), "memory": memory,
-            "sensors": sensors(), "disks": disk_info(cache), "checked": iso_now(),
+            "sensors": sensors(), "disks": disk_info(cache), "driveCounts": drive_counts(), "checked": iso_now(),
             "replication": {**schedule(), "state": state.get("ActiveState"), "result": state.get("Result"),
                             "generations": generations}}
 
@@ -232,11 +251,27 @@ def main():
         elif operation == "replicate":
             command("systemctl", "start", "--no-block", REPLICATION)
             result = {"queued": True}
+        elif operation == "web_password_store":
+            from web_credentials import replace
+            result = replace(request.get("expected"), request.get("encoded"))
+        elif operation == "security_audit":
+            import security_audit
+            result = security_audit.recent()
+        elif operation in ("mqtt_status", "mqtt_change"):
+            import mqtt_security
+            result = mqtt_security.status() if operation == "mqtt_status" else mqtt_security.change(request["fields"])
         elif operation == "access_status":
             result = access.status()
         elif operation == "access_update":
             with locked():
-                result = access.change(request["fields"])
+                fields = request["fields"]
+                result = access.change(fields)
+                import security_audit
+                labels = {"user": "Dateikonto", "share": "Freigabe", "services": "Protokolle",
+                          "networks": "Quellnetze"}
+                label = labels.get(fields.get("section"), "Freigaben")
+                name = fields.get("name", "") if fields.get("section") in ("user", "share") else ""
+                security_audit.record("access_changed", f"{label} {name}".strip())
         elif operation == "snapshots_status":
             result = snapshots.status()
         elif operation == "snapshots_update":
@@ -253,21 +288,36 @@ def main():
             elif action == "scrub":
                 result = storage_health.start_scrub(fields.get("target"))
             elif action == "usb-scrub":
-                with locked():
+                with usb_operations.operation(), locked():
                     result = storage_health.start_usb_scrub(fields.get("volume"))
             elif action == "record":
                 refresh_health()
                 result = storage_health.status()
             else:
                 raise ValueError("Unbekannte Aktion für den Speicherzustand.")
+        elif operation in ("lan_ipv4_status", "lan_ipv4_update"):
+            import lan
+            import lan_ipv4
+            if operation == "lan_ipv4_status":
+                state = lan.status()
+                result = {"settings": lan_ipv4.settings(state), "lan": state,
+                          "emergencyAddress": str(lan.EMERGENCY_IP)}
+            else:
+                result = lan_ipv4.change(request["fields"])
         elif operation == "sessions_status":
-            result = sessions.status()
+            if request.get("fields", {}).get("view") == "network":
+                import lan
+                result = {"lan": lan.status(), "networks": access.config()["networks"]}
+            else:
+                result = sessions.status()
         elif operation == "sessions_update":
             fields = request["fields"]
             if fields.get("action") != "networks":
                 raise ValueError("Unbekannte Aktion für Dateisitzungen.")
             with locked():
                 access.change({"section": "networks", "networks": fields.get("networks")})
+                import security_audit
+                security_audit.record("access_changed", "Quellnetze")
                 result = sessions.status()
         elif operation == "usb_status":
             result = usb.status(access.config()["shares"])
@@ -281,6 +331,13 @@ def main():
         elif operation == "transfer_jobs_update":
             with locked():
                 result = transfer_jobs.change(request["fields"])
+        elif operation == "transfer_conflicts_status":
+            import transfer_conflicts
+
+            result = transfer_conflicts.status(request["fields"])
+        elif operation == "transfer_conflicts_update":
+            with locked():
+                result = transfer_jobs.submit_resolution(request["fields"])
         elif operation == "cloud_status":
             result = cloud.status(request["fields"])
         elif operation == "cloud_update":
@@ -300,7 +357,7 @@ def main():
             fields = request["fields"]
             usb_action = fields.get("action")
             ntfs_report = None
-            with locked():
+            with usb_operations.operation(), locked():
                 if usb_action == "autosuspend":
                     usb.change_autosuspend(fields)
                 elif usb_action in ("ntfs-check", "ntfs-repair"):
@@ -314,6 +371,8 @@ def main():
                 elif usb_action == "attach":
                     usb.attach(fields, file_gid=access.group(access.ACCOUNT_GROUP))
                     access.apply(access.config())
+                elif usb_action == "rename":
+                    usb.rename(fields)
                 elif usb_action == "automount":
                     usb.set_automount(fields)
                 elif usb_action == "unregister":
@@ -356,7 +415,7 @@ def main():
         print(json.dumps({"data": result}, ensure_ascii=False))
     except ValueError as exc:
         print(json.dumps({"error": str(exc), "status": 400}, ensure_ascii=False))
-    except Conflict as exc:
+    except (Conflict, usb_operations.Interrupted) as exc:
         print(json.dumps({"error": str(exc), "status": 409}, ensure_ascii=False))
     except (OSError, subprocess.SubprocessError) as exc:
         print(f"PelicanNAS control: {exc}", file=sys.stderr)

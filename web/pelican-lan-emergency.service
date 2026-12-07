@@ -1,0 +1,12 @@
+[Unit]
+Description=PelicanNAS-Notfalladresse für die LAN-Konfiguration
+Wants=systemd-networkd.service
+After=systemd-networkd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/pelican-web/lan_ipv4.py
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

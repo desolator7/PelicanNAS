@@ -23,7 +23,10 @@ def handle_press(field):
     print(f"Powertaste {'lang' if field == 'buttonLong' else 'kurz'}: {action}", flush=True)
     if action != "ignore":
         try:
-            command("systemctl", "--no-block", action)
+            if action == power.USB_EJECT_ACTION:
+                command("systemctl", "start", "--no-block", "pelican-usb-eject.service")
+            else:
+                command("systemctl", "--no-block", action)
         except (OSError, subprocess.SubprocessError) as exc:
             print(f"Aktion der Powertaste fehlgeschlagen: {exc}", flush=True)
 

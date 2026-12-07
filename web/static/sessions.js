@@ -1,134 +1,168 @@
 'use strict';
 
-/* The access page provides #sessions-tools.  Build this small panel here so
- * its status output never treats command output as markup. */
-(function () {
-  const root = document.getElementById('sessions-tools');
-  if (!root) return;
+(() => {
+  const policy = el('network-policy');
+  const fields = el('network-fields');
+  const networkStatus = el('network-status');
+  const policyStatus = el('network-policy-status');
+  const webStatus = el('web-session-status');
+  const revokeOthers = el('security-revoke');
+  const protocols = ['smb', 'sftp'];
+  let policyDirty = false;
+  let policyRevision = 0;
+  let savingPolicy = false;
+  let loadingNetwork = false;
+  let loadingFiles = false;
+  let loadingWeb = false;
+  let webSessions = [];
 
-  const make = (tag, text, className) => {
-    const node = document.createElement(tag);
-    if (text !== undefined) node.textContent = text;
-    if (className) node.className = className;
-    return node;
-  };
-  const value = (entry, keys, fallback = '') => {
-    for (const key of keys) {
-      if (entry && entry[key] !== undefined && entry[key] !== null && entry[key] !== '') {
-        return String(entry[key]);
-      }
-    }
-    return fallback;
-  };
-
-  const heading = make('div', undefined, 'sessions-heading');
-  heading.append(make('h2', 'Aktive Verbindungen'));
-  const refresh = make('button', 'Aktualisieren', 'secondary');
-  refresh.type = 'button';
-  heading.append(refresh);
-  root.append(heading);
-
-  const message = make('p', 'Verbindungen werden geladen …', 'sessions-message');
-  message.setAttribute('role', 'status');
-  root.append(message);
-
-  const list = make('ul', undefined, 'manage-list sessions-list');
-  root.append(list);
-
-  const policy = make('div', undefined, 'sessions-policy');
-  const networkHeading = make('div', undefined, 'label-line');
-  networkHeading.append(make('h2', 'Erlaubte Quellnetze'),
-    createHelp('Quellnetze', 'Lege fest, aus welchen IPv4-Netzen SMB und SFTP erreichbar sind. Erlaubt sind Heimnetze und localhost. Gib mehrere Netze in CIDR-Schreibweise an, getrennt durch Zeilenumbrüche, Leerzeichen oder Kommas.'));
-  policy.append(networkHeading);
-  const form = make('form', undefined, 'sessions-policy-form');
-  const fields = {};
-  for (const protocol of ['smb', 'sftp']) {
-    const label = make('label', protocol.toUpperCase());
-    const input = document.createElement('textarea');
-    input.rows = 2;
-    input.required = true;
-    input.spellcheck = false;
-    input.autocomplete = 'off';
-    input.setAttribute('aria-label', `${protocol.toUpperCase()}-Quellnetze`);
-    label.append(input);
-    fields[protocol] = input;
-    form.append(label);
+  function showStatus(target, text, error = false) {
+    target.textContent = text;
+    target.classList.toggle('error', error);
   }
-  const save = make('button', 'Netze speichern');
-  save.type = 'submit';
-  form.append(save);
-  policy.append(form);
-  root.append(policy);
 
-  const render = (data) => {
-    const networks = data && data.networks;
-    if (networks) {
-      for (const protocol of ['smb', 'sftp']) {
-        const values = Array.isArray(networks[protocol]) ? networks[protocol] : [];
-        fields[protocol].value = values.join('\n');
-      }
-    }
-    list.replaceChildren();
-    const sessions = Array.isArray(data && data.sessions) ? data.sessions : [];
-    if (!sessions.length) {
-      list.append(make('li', 'Keine aktiven SMB- oder SFTP-Verbindungen.'));
-    }
-    for (const session of sessions) {
-      const item = make('li');
-      const label = make('span');
-      const protocol = value(session, ['protocol'], 'Unbekannt');
-      const user = value(session, ['user', 'username'], 'unbekannt');
-      const source = value(session, ['remote', 'source', 'sourceAddress', 'remote_machine'], 'unbekannt');
-      label.append(make('strong', `${protocol} (${user})`));
-      label.append(make('small', `Quelle ${source}`));
-      const shares = Array.isArray(session.shares) ? session.shares.filter(Boolean).join(', ') : '';
-      const details = [shares ? `Freigaben ${shares}` : '', value(session, ['dialect'])].filter(Boolean).join(', ');
-      if (details) label.append(make('small', details));
-      item.append(label);
-      list.append(item);
-    }
-    const errors = Array.isArray(data && data.errors) ? data.errors.filter(Boolean) : [];
-    const checked = value(data, ['checked']);
-    message.textContent = errors.length ? errors.join(' ') : `Zuletzt geprüft ${checked ? date(checked) : 'gerade eben'}.`;
-    message.classList.toggle('error', errors.length > 0);
-  };
-
-  const refreshSessions = async () => {
-    refresh.disabled = true;
+  async function loadFileSessions() {
+    if (loadingFiles) return;
+    loadingFiles = true;
+    const status = el('file-session-status');
     try {
-      render(await request('/api/sessions'));
-    } catch (error) {
-      message.textContent = error.message;
-      message.classList.add('error');
-    } finally {
-      refresh.disabled = false;
-    }
-  };
-
-  const parseNetworks = (input) => input.value.split(/[\s,]+/).map((part) => part.trim()).filter(Boolean);
-
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    save.disabled = true;
-    try {
-      const result = await request('/api/sessions', {
-        action: 'networks',
-        networks: {
-          smb: parseNetworks(fields.smb),
-          sftp: parseNetworks(fields.sftp),
-        },
+      const data = await request('/api/sessions');
+      const rows = data.sessions.map((session) => {
+        const shares = session.shares?.length ? 'Freigaben ' + session.shares.join(', ') : '';
+        const details = ['Quelle ' + session.remote, shares, session.dialect].filter(Boolean).join(' · ');
+        return row(`${session.protocol} (${session.user})`, details);
       });
-      render(result);
-      message.classList.remove('error');
-      message.textContent = 'Quellnetze gespeichert.';
+      list('file-sessions', rows, data.errors.length ? 'Keine Sitzungsdaten verfügbar.' : 'Keine aktiven SMB- oder SFTP-Sitzungen.');
+      showStatus(status, data.errors.join(' ') || `Zuletzt geprüft ${date(data.checked)}.`, data.errors.length > 0);
     } catch (error) {
-      message.textContent = error.message;
-      message.classList.add('error');
+      showStatus(status, error.message, true);
     } finally {
-      save.disabled = false;
+      loadingFiles = false;
+    }
+  }
+
+  async function loadWebSessions(action, id) {
+    if (loadingWeb) return;
+    loadingWeb = true;
+    const buttons = [...el('security-sessions').querySelectorAll('button'), revokeOthers];
+    for (const button of buttons) button.disabled = true;
+    try {
+      const state = await request('/api/security', action ? { action, id } : undefined);
+      webSessions = state.sessions;
+      const rows = webSessions.map((session) => row(
+        [state.username, session.browser, session.current ? 'Dieses Gerät' : ''].filter(Boolean).join(' · '),
+        [session.address, `Angemeldet am ${date(session.time)}`].filter(Boolean).join(' · '),
+        'Abmelden', session.current ? undefined : () => loadWebSessions('revoke', session.id)
+      ));
+      list('security-sessions', rows, 'Keine aktiven Websitzungen.');
+      showStatus(webStatus, '');
+      if (action) showStatus(el('security-session-result'), 'Sitzungsauswahl abgemeldet.');
+    } catch (error) {
+      showStatus(action ? el('security-session-result') : webStatus, error.message, true);
+    } finally {
+      for (const button of buttons) button.disabled = false;
+      revokeOthers.disabled = !webSessions.some((session) => !session.current);
+      loadingWeb = false;
+    }
+  }
+
+  function renderDetails(id, entries) {
+    el(id).replaceChildren(...entries.map(([label, values]) => {
+      const group = document.createElement('div');
+      const term = document.createElement('dt');
+      const details = document.createElement('dd');
+      term.textContent = label;
+      const lines = Array.isArray(values) ? values : [values];
+      for (const value of lines.filter(Boolean)) {
+        const line = document.createElement('span');
+        line.textContent = value;
+        details.append(line);
+      }
+      if (!details.childElementCount) details.textContent = 'Nicht verfügbar';
+      group.append(term, details);
+      return group;
+    }));
+  }
+
+  function renderNetwork(lan) {
+    const auto = lan.autonegotiation == null ? null : lan.autonegotiation ? 'Aktiv' : 'Aus';
+    const speed = lan.speedMbps >= 1000 ? `${number.format(lan.speedMbps / 1000)} Gbit/s`
+      : lan.speedMbps ? `${number.format(lan.speedMbps)} Mbit/s` : null;
+    const link = lan.carrier == null ? { UP: 'Verbunden', DOWN: 'Inaktiv', LOWERLAYERDOWN: 'Kein Link' }[lan.state]
+      : lan.carrier ? 'Verbunden' : 'Kein Link';
+    const mtuLimits = lan.minMtu && lan.maxMtu ? ` (${lan.minMtu}–${lan.maxMtu})` : '';
+    renderDetails('lan-link', [
+      ['Schnittstelle', lan.interface], ['Linkstatus', link], ['MAC-Adresse', lan.mac], ['Treiber', lan.driver],
+      ['Geschwindigkeit', speed], ['Duplex', { full: 'Vollduplex', half: 'Halbduplex' }[lan.duplex]],
+      ['Autonegotiation', auto], ['MTU', lan.mtu ? `${lan.mtu}${mtuLimits}` : null], ['Porttyp', lan.port],
+    ]);
+    const addresses = (family) => (lan.addresses ?? []).filter((entry) => entry.family === family).map((entry) => {
+      const sources = { DHCPv4: 'DHCPv4', DHCPv6: 'DHCPv6', NDisc: 'Router Advertisement', static: 'Statisch' };
+      const source = entry.scope === 'link' ? 'Link-lokal' : sources[entry.source] ?? 'Vergabe nicht verfügbar';
+      return `${entry.address}/${entry.prefix} · ${source}`;
+    });
+    renderDetails('lan-config', [
+      ['IPv4', addresses('inet')], ['IPv6', addresses('inet6')],
+      ['IPv4-Standardgateway', lan.gateways?.ipv4], ['IPv6-Standardgateway', lan.gateways?.ipv6], ['DNS-Server', lan.dns],
+    ]);
+    showStatus(networkStatus, lan.available ? '' : 'LAN-Schnittstelle nicht verfügbar.', !lan.available);
+  }
+
+  function renderPolicy(networks) {
+    for (const protocol of protocols) {
+      policy.elements[protocol].value = networks[protocol].join('\n');
+    }
+    fields.disabled = false;
+  }
+
+  async function loadNetwork() {
+    if (loadingNetwork) return;
+    loadingNetwork = true;
+    const revision = policyRevision;
+    try {
+      const data = await request('/api/sessions?view=network');
+      renderNetwork(data.lan);
+      if (!policyDirty && !savingPolicy && revision === policyRevision) renderPolicy(data.networks);
+    } catch (error) {
+      showStatus(networkStatus, error.message, true);
+    } finally {
+      loadingNetwork = false;
+    }
+  }
+
+  policy.addEventListener('input', () => { policyDirty = true; });
+  policy.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (savingPolicy || fields.disabled) return;
+    const networks = Object.fromEntries(protocols.map((protocol) =>
+      [protocol, policy.elements[protocol].value.split(/[\s,]+/).filter(Boolean)]
+    ));
+    savingPolicy = true;
+    policyRevision++;
+    fields.disabled = true;
+    try {
+      const data = await request('/api/sessions', { action: 'networks', networks });
+      renderPolicy(data.networks);
+      policyDirty = false;
+      showStatus(policyStatus, 'Quellnetze gespeichert.');
+    } catch (error) {
+      showStatus(policyStatus, error.message, true);
+    } finally {
+      savingPolicy = false;
+      fields.disabled = false;
     }
   });
 
-  refresh.addEventListener('click', refreshSessions);
-  refreshSessions();
-}());
+  function refreshVisible() {
+    if (!el('network').hidden) loadNetwork();
+    if (!el('connections').hidden) {
+      loadFileSessions();
+      loadWebSessions();
+    }
+  }
+
+  revokeOthers.addEventListener('click', () => loadWebSessions('revoke_others'));
+  el('refresh').addEventListener('click', refreshVisible);
+  window.addEventListener('hashchange', refreshVisible);
+  refreshVisible();
+})();

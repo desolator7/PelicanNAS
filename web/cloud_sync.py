@@ -1,8 +1,10 @@
-"""Reconcile local and cloud folders against their last common state."""
+"""Reconcile transfer folders against their last recorded state."""
 
 import hashlib
+import secrets
 import json
 import os
+import subprocess
 import unicodedata
 from contextlib import ExitStack
 
@@ -10,7 +12,8 @@ import cloud
 import cloud_files
 import file_manager
 import transfer
-from cloud_transfer import CloudFolder, file_hash, open_folder, same_version, transfer_file
+import transfer_conflicts as conflicts
+from cloud_transfer import CloudFolder, file_hash, open_folder, read_bytes, same_version, transfer_file
 from nas_common import Conflict, atomic_write, load
 
 
@@ -44,6 +47,68 @@ def check_current(folder, name, entry):
         raise Conflict(f"„{name}“ wurde während des Abgleichs angelegt.")
 
 
+def update_child(children, name, value):
+    if value is None:
+        children.pop(name, None)
+    else:
+        children[name] = value
+
+
+def regular(entry):
+    return entry is not None and not (entry["folder"] or entry["special"])
+
+
+def versions(entries):
+    return [version(entry) if entry and not entry["special"] else None for entry in entries]
+
+
+def modified(folder, entry):
+    if isinstance(folder, CloudFolder):
+        stamp = entry["signature"][-2]
+        if not stamp or stamp.startswith("2000-01-01T00:00:00"):
+            return 0, 1000
+        precise = folder.remote.connection["provider"] == "drive" and "." in stamp
+        return entry["time"], 1 if precise else 1000
+    return entry["time"], 1
+
+
+def available_hashes(folder, entry):
+    return entry["signature"][-1] if isinstance(folder, CloudFolder) else None
+
+
+def local_hash(folder, name, entry, label, algorithm):
+    if label == "QuickXorHash":
+        with folder.read(name, entry) as source:
+            result = subprocess.run(cloud.arguments("/dev/null", "hashsum", "quickxor", "-"),
+                                    stdin=source, capture_output=True, check=True, env=cloud.rclone_environment())
+        return result.stdout.partition(b" ")[0].decode()
+    digest = hashlib.new(algorithm, usedforsecurity=False)
+    with folder.read(name, entry) as source:
+        read_bytes(source, entry["size"], digest=digest)
+    return digest.hexdigest()
+
+
+def compare_files(folders, name, entries, *, initial):
+    if entries[0]["size"] != entries[1]["size"]:
+        return False
+    hashes = [available_hashes(folder, entry) for folder, entry in zip(folders, entries)]
+    if hashes == [None, None]:
+        return file_hash(folders[0], name, entries[0]) == file_hash(folders[1], name, entries[1])
+    for label, algorithm in (("SHA-256", "sha256"), ("SHA-1", "sha1"), ("MD5", "md5"), ("QuickXorHash", None)):
+        values = [item.get(label) if item is not None else None for item in hashes]
+        if all(value or item is None for value, item in zip(values, hashes)):
+            for side in (0, 1):
+                if hashes[side] is None:
+                    values[side] = local_hash(folders[side], name, entries[side], label, algorithm)
+            return values[0].lower() == values[1].lower()
+    if initial:
+        left, right = (modified(folder, entry) for folder, entry in zip(folders, entries))
+        precision = max(left[1], right[1])
+        if left[0] and right[0] and left[0] // precision == right[0] // precision:
+            return True
+    return None
+
+
 def unchanged_tree(folder, name, entry, previous, side):
     if entry["special"]:
         return False
@@ -59,96 +124,260 @@ def unchanged_tree(folder, name, entry, previous, side):
                         for key, item in entries.items()))
 
 
+def local_identity(volume, folder):
+    if volume == "sata":
+        filesystem = transfer.SATA_DATA.read_text().split()[1]
+    else:
+        filesystem = transfer.usb.volumes()[volume]["fsUuid"]
+    return filesystem, os.fstat(folder.fd).st_ino
+
+
+def cloud_identity(volume, folder):
+    path = (*folder.remote.root, *folder.path)
+    if not path:
+        return path, None
+    outer = cloud.Remote(volume, connection={**folder.remote.connection, "root": ""})
+    outer.require_directory(path[:-1])
+    item = outer.item(path)
+    if not item or not item["IsDir"] or cloud.unsupported(item):
+        raise Conflict("Der Cloud-Ordner ist nicht verfügbar.")
+    return path, item.get("ID")
+
+
+def save_state(path, node, previous):
+    if node != previous:
+        if node is None:
+            path.unlink(missing_ok=True)
+        else:
+            atomic_write(path, json.dumps(node, separators=(",", ":"), sort_keys=True))
+
+
 class Sync:
-    def __init__(self, job, local_volume, local_path, local_root):
+    def __init__(self, job, stack):
+        from transfer_jobs import DIRECTORY
+
         self.job = job
-        self.local_volume = local_volume
-        self.local_path = local_path
-        self.local_root = local_root
-        self.conflicts = 0
+        self.two_way = job["mode"] == "bisync"
+        self.mirror = job.get("copyStrategy") == "mirror"
+        self.first = int(self.two_way and cloud.is_cloud(job["sourceVolume"]))
+        keys = ("target", "source") if self.first else ("source", "target")
+        self.paths = [transfer.relative_path(job[key]) for key in keys]
+        self.volumes = [job[f"{key}Volume"] for key in keys]
+        self.parents = [stack.enter_context(open_folder(volume, "/".join(path), hashes=True))
+                        for volume, path in zip(self.volumes, self.paths)]
+        self.parents[1].writable()
+        if self.two_way:
+            self.parents[0].writable()
+        if all(not isinstance(folder, CloudFolder) for folder in self.parents):
+            source, target = self.parents
+            transfer.check_local_pair(source.fd, source.mount, target.fd, target.mount, "copy")
+        self.roots = [None, None]
+        identities = []
+        for side, (folder, volume) in enumerate(zip(self.parents, self.volumes)):
+            if isinstance(folder, CloudFolder):
+                identities.append(cloud_identity(volume, folder))
+            else:
+                identities.append(local_identity(volume, folder))
+                if self.two_way or side == 1:
+                    fd, _ = stack.enter_context(transfer.volume_root(volume))
+                    transfer.require_mount(fd, folder.mount)
+                    self.roots[side] = fd
+        if self.two_way:
+            filesystem, inode = identities[0]
+            cloud_path, cloud_parent = identities[1]
+            # Continue using the canonical local/cloud keys of existing sync pairs.
+            directory = conflicts.key([self.volumes[0], filesystem, self.paths[0], inode,
+                                       self.volumes[1], cloud_path, cloud_parent])
+        else:
+            directory = conflicts.key(["one-way", self.volumes, self.paths, identities])
+        self.directory = DIRECTORY / "sync" / directory
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.total_conflicts = 0
         self.examples = []
 
-    def conflict(self, path, reason, previous):
-        self.conflicts += 1
+    def begin(self, name):
+        self.rows = []
+        self.deletions = []
+        self.source_directories = {}
+        self.context = conflicts.key([self.directory.name, name])
+        return self.directory / (hashlib.sha256(name.encode()).hexdigest() + ".json")
+
+    def conflict_row(self, path, reason, entries, choices=()):
+        ui_entries = entries[::-1] if self.first else entries
+        return conflicts.row(self.context, self.job, path, ui_entries, versions(ui_entries), reason, list(choices))
+
+    def conflict(self, path, reason, entries, previous, choices=()):
+        row = self.conflict_row(path, reason, entries, choices)
+        self.rows.append(row)
         if len(self.examples) < 4:
-            self.examples.append(f"„{'/'.join(path)}“ ({reason})")
+            self.examples.append(row)
+        self.total_conflicts += 1
         return previous
 
-    def trash(self, folder, path, entry):
+    def protected(self, side, path):
+        return file_manager.protected_names(self.volumes[side], (*self.paths[side], *path[:-1]))
+
+    def restorable_path(self, side, path):
+        relative = "/".join((*self.paths[side], *path[:-1]))
+        try:
+            transfer.relative_path(relative)
+        except ValueError:
+            return False
+        return True
+
+    def trash(self, folder, path, entry, side):
         name = path[-1]
+        if not self.restorable_path(side, path):
+            raise Conflict("Der Pfad ist zu lang, um den Eintrag aus dem Papierkorb wiederherzustellen.")
         same_version(folder, name, entry)
         if isinstance(folder, CloudFolder):
-            cloud_files.trash(folder.remote, folder.path, name)
+            cloud_files.trash(folder.remote, folder.path, name,
+                              before_move=lambda: same_version(folder, name, entry))
         else:
-            parent = (*self.local_path, *path[:-1])
-            protected = file_manager.protected_names(self.local_volume, parent)
-            with file_manager.open_trash(self.local_root, folder.mount, create=True) as trash:
-                file_manager.put_in_trash(folder.fd, trash, name, folder.mount, parent, protected)
+            parent = (*self.paths[side], *path[:-1])
+            with file_manager.open_trash(self.roots[side], folder.mount, create=True) as trash:
+                file_manager.put_in_trash(folder.fd, trash, name, folder.mount, parent, self.protected(side, path))
 
-    def copy(self, parents, entries, name, side):
+    def publish_archived(self, target, stage, path, entry, side):
+        name = path[-1]
+        same_version(target, name, entry)
+        if not isinstance(target, CloudFolder):
+            def write_replacement(slot, filename):
+                transfer.rename_new(stage.fd, name, slot, filename)
+
+            return file_manager.replace_file_with_archive(
+                write_replacement, self.roots[side], target.fd, (*self.paths[side], *path[:-1]), name,
+                target.mount, entry["signature"], self.protected(side, path))
+
+        item_id = file_manager.new_trash_id()
+        archived = False
+        try:
+            cloud_files.trash(target.remote, target.path, name, item_id=item_id,
+                              before_move=lambda: same_version(target, name, entry))
+            archived = True
+            target.publish(stage, name, None)
+        except (Conflict, OSError, subprocess.SubprocessError) as exc:
+            try:
+                if archived or target.describe(name) is None:
+                    cloud_files.restore_or_purge(target.remote, item_id, "restore")
+            except (Conflict, OSError, subprocess.SubprocessError):
+                raise Conflict(f"„{name}“ konnte nicht ersetzt werden. Prüfe den Papierkorbeintrag ({item_id}).") from exc
+            raise
+
+    def copy(self, parents, entries, path, side, *, archive=False):
+        name = path[-1]
         source, target = parents[side], parents[1 - side]
         entry, old = entries[side], entries[1 - side]
-        expected = transfer_file(source, target, name, entry, old, verify=True, merge=True)
+
+        def publish(stage):
+            check_current(source, name, entry)
+            self.publish_archived(target, stage, path, old, 1 - side)
+
+        transfer_file(source, target, name, entry, old, verify=False, merge=True, publish=publish if archive else None)
         written = target.describe(name)
-        if (written is None or written["folder"] or written["special"]
-                or written["size"] != entry["size"] or file_hash(target, name, written) != expected):
+        if not regular(written) or written["size"] != entry["size"]:
             raise Conflict(f"„{name}“ konnte nach dem Abgleich nicht überprüft werden.")
         values = [None, None]
         values[side], values[1 - side] = version(entry), version(written)
         return {"files": values}
 
-    def reconcile(self, parents, entries, path, previous):
-        name = path[-1]
+    def choose_side(self, parents, entries, policy):
+        if policy == "source":
+            return self.first
+        if policy == "target":
+            return 1 - self.first
+        if policy == "newer":
+            left, right = (modified(folder, entry) for folder, entry in zip(parents, entries))
+            if left[0] and right[0] and abs(left[0] - right[0]) >= max(left[1], right[1]):
+                return int(left[0] < right[0])
+        return None
+
+    def decide(self, parents, entries, path, side):
+        if not self.two_way and side == 1:
+            return {"files": versions(entries), "keptTarget": True}
+        return self.copy(parents, entries, path, side, archive=True)
+
+    def can_replace(self, parents, entries, path, side):
+        target = 1 - side
+        if not self.two_way and side == 1:
+            return True
+        if not self.restorable_path(target, path):
+            return False
+        if isinstance(parents[target], CloudFolder):
+            return True
+        return (path[-1] not in self.protected(target, path)
+                and entries[target]["info"].st_dev == os.fstat(self.roots[target]).st_dev)
+
+    def file_conflict(self, parents, entries, path, previous, reason):
+        choices = [choice for choice, side in (("source", self.first), ("target", 1 - self.first))
+                   if (not self.mirror or side == 0) and self.can_replace(parents, entries, path, side)]
+        winner = self.choose_side(parents, entries, self.job.get("conflictPolicy"))
+        if winner is not None and self.can_replace(parents, entries, path, winner):
+            self.job["resolvedConflicts"] = self.job.get("resolvedConflicts", 0) + 1
+            return self.decide(parents, entries, path, winner)
+        return self.conflict(path, reason, entries, previous, choices)
+
+    def regular_files(self, parents, entries, path, previous):
+        current = versions(entries)
+        if previous is not None and "files" in previous:
+            changed = [side for side in (0, 1) if current[side] != previous["files"][side]]
+            if not changed and not (self.mirror and previous.get("keptTarget")):
+                return previous
+            if len(changed) == 1 and (self.two_way or changed == [0]):
+                return self.copy(parents, entries, path, changed[0])
+        equal = compare_files(parents, path[-1], entries, initial=previous is None or "files" not in previous)
+        if equal:
+            return {"files": current}
+        reason = "gemeinsame Dateiversion nicht belegbar" if equal is None else "unterschiedliche Dateiversionen"
+        return self.file_conflict(parents, entries, path, previous, reason)
+
+    def reconcile(self, parents, entries, path, previous, checkpoint):
         left, right = entries
         if left is None and right is None:
             return None
-        for entry in entries:
-            if entry is not None and entry["special"]:
-                if left is not None and right is not None and left["special"] != right["special"]:
-                    return self.conflict(path, "Link oder Spezialdatei belegt den Namen", previous)
-                self.job["skipped"] += 1
-                return previous
+        if any(entry and entry["special"] for entry in entries):
+            if self.mirror or any(entry and entry.get("ambiguous") for entry in entries) or left and right:
+                return self.conflict(path, "Link, Spezialdatei oder mehrdeutiger Name", entries, previous)
+            self.job["skipped"] += 1
+            return previous
+        name = path[-1]
+        if not self.two_way and left is None:
+            if self.mirror:
+                try:
+                    snapshot = self.deletion_tree(parents[1], path, right)
+                except Conflict as exc:
+                    return self.conflict(path, str(exc), entries, previous)
+                self.deletions.append((path, snapshot))
+            return None
         if left is None or right is None:
             side = int(left is None)
             current, entry = parents[side], entries[side]
-            if previous is not None:
+            if self.two_way and previous is not None:
                 if unchanged_tree(current, name, entry, previous, side):
                     check_current(parents[1 - side], name, None)
-                    self.trash(current, path, entry)
+                    self.trash(current, path, entry, side)
                     return None
                 if entry["folder"] or "children" in previous:
-                    return self.conflict(path, "Ordner gelöscht und auf der anderen Seite verändert", previous)
+                    return self.conflict(path, "Ordner gelöscht und auf der anderen Seite verändert", entries, previous)
             if not entry["folder"]:
-                return self.copy(parents, entries, name, side)
+                return self.copy(parents, entries, path, side)
             parents[1 - side].mkdir(name)
             entries[1 - side] = parents[1 - side].describe(name)
             left, right = entries
             if left is None or right is None:
                 raise Conflict(f"„{name}“ wurde während des Abgleichs entfernt.")
         if left["folder"] != right["folder"]:
-            return self.conflict(path, "Datei und Ordner haben denselben Namen", previous)
+            return self.conflict(path, "Datei und Ordner haben denselben Namen", entries, previous)
         if left["folder"]:
-            return self.directory(parents, entries, path, previous)
-        current = [version(left), version(right)]
-        if previous is not None and "files" in previous:
-            changed = [side for side in (0, 1) if current[side] != previous["files"][side]]
-            if not changed:
-                return previous
-            if len(changed) == 1:
-                return self.copy(parents, entries, name, changed[0])
-        if (left["size"] == right["size"]
-                and file_hash(parents[0], name, left) == file_hash(parents[1], name, right)):
-            return {"files": current}
-        return self.conflict(path, "unterschiedliche Dateiversionen", previous)
+            return self.match_directory(parents, entries, path, previous, checkpoint)
+        return self.regular_files(parents, entries, path, previous)
 
-    def directory(self, parents, entries, path, previous):
+    def match_directory(self, parents, entries, path, previous, checkpoint):
         name = path[-1]
-        old = previous.get("children", {}) if previous else {}
         identities = [directory_id(entry) for entry in entries]
-        if previous and "dirs" in previous and identities != previous["dirs"]:
-            # A replacement directory may contain only part of the old tree.
-            # Build a new common state here rather than inferring deletions.
-            old = {}
+        old = previous["children"] if previous and previous.get("dirs") == identities else {}
+        if self.mirror:
+            self.source_directories[path] = entries[0]["signature"]
         with ExitStack() as stack:
             for parent, entry in zip(parents, entries):
                 check_current(parent, name, entry)
@@ -156,92 +385,160 @@ class Sync:
             lists = [folder.entries() for folder in folders]
             names = lists[0].keys() | lists[1].keys()
             blocked = case_collisions(names)
-            result = {}
+            children = old.copy()
+            result = {"dirs": identities, "children": children}
+            checkpoint(result)
             for child in sorted(names | old.keys()):
-                child_path = (*path, child)
-                before = old.get(child)
                 if transfer.internal_name(child):
                     continue
+                child_path = (*path, child)
+                before = old.get(child)
+                items = [listing.get(child) for listing in lists]
                 if child in blocked:
-                    after = self.conflict(child_path, "Name kollidiert bei Groß-/Kleinschreibung oder Unicode", before)
+                    after = self.conflict(child_path, "Name kollidiert bei Groß-/Kleinschreibung oder Unicode", items, before)
                 elif not transfer.available_name(child):
+                    after = self.conflict(child_path, "Name kann nicht sicher übertragen werden", items, before) if self.mirror else before
                     self.job["skipped"] += 1
-                    after = before
                 else:
-                    after = self.reconcile(folders, [items.get(child) for items in lists], child_path, before)
-                if after is not None:
-                    result[child] = after
-        return {"dirs": identities, "children": result}
+                    if any(child in listing and listing[child] is None for listing in lists):
+                        raise Conflict(f"„{child}“ wurde während des Abgleichs entfernt.")
 
+                    def checkpoint_child(value):
+                        update_child(children, child, value)
 
-def state_directory(local_volume, local_path, local, cloud_volume, remote):
-    from transfer_jobs import DIRECTORY
+                    after = self.reconcile(folders, items, child_path, before, checkpoint_child)
+                update_child(children, child, after)
+        return result
 
-    if local_volume == "sata":
-        filesystem = transfer.SATA_DATA.read_text().split()[1]
-    else:
-        filesystem = transfer.usb.volumes()[local_volume]["fsUuid"]
-    cloud_path = (*remote.remote.root, *remote.path)
-    cloud_parent = None
-    if cloud_path:
-        connection = {**remote.remote.connection, "root": ""}
-        outer = cloud.Remote(cloud_volume, connection=connection)
-        outer.require_directory(cloud_path)
-        item = outer.item(cloud_path)
-        if not item or not item["IsDir"] or cloud.unsupported(item):
-            raise Conflict("Der Cloud-Ordner ist nicht verfügbar.")
-        cloud_parent = item.get("ID")
-    identity = [local_volume, filesystem, local_path, os.fstat(local.fd).st_ino,
-                cloud_volume, cloud_path, cloud_parent]
-    key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
-    directory = DIRECTORY / "sync" / key
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return directory
+    def deletion_tree(self, target, path, entry):
+        name = path[-1]
+        if entry is None or entry["special"] or not transfer.available_name(name) or not self.restorable_path(1, path):
+            raise Conflict(f"„{'/'.join(path)}“ kann nicht sicher in den Papierkorb gelegt werden.")
+        if not isinstance(target, CloudFolder):
+            if name in self.protected(1, path) or entry["info"].st_dev != os.fstat(self.roots[1]).st_dev:
+                raise Conflict(f"„{'/'.join(path)}“ ist ein verwalteter Eintrag oder liegt in einem anderen Subvolume.")
+            with file_manager.entry(target.fd, name, target.mount):
+                pass
+        check_current(target, name, entry)
+        children = None
+        if entry["folder"]:
+            with target.child(name) as child:
+                items = child.entries()
+                if case_collisions(items):
+                    raise Conflict(f"„{'/'.join(path)}“ enthält mehrdeutige Namen.")
+                children = {key: self.deletion_tree(child, (*path, key), item) for key, item in items.items()}
+        return entry["signature"], children
+
+    def open_path(self, stack, side, path, state):
+        folder = self.parents[side]
+        for index, name in enumerate(path):
+            if index:
+                state = state["children"].get(name)
+            entry = folder.describe(name)
+            if (not entry or not entry["folder"] or entry["special"] or not state
+                    or state.get("dirs", [None, None])[side] != directory_id(entry)):
+                raise Conflict(f"Der Ordner „{name}“ ist nicht mehr verfügbar oder wurde ersetzt.")
+            if self.mirror and side == 0 and self.source_directories.get(path[:index + 1], entry["signature"]) != entry["signature"]:
+                raise Conflict(f"Der Quellordner „{name}“ wurde vor dem Spiegeln geändert.")
+            folder = stack.enter_context(folder.child(name))
+            if "info" in entry and not os.path.samestat(os.fstat(folder.fd), entry["info"]):
+                raise Conflict(f"Der Ordner „{name}“ wurde während des Abgleichs geändert.")
+        return folder
+
+    def delete_extras(self, result):
+        for apply in (False, True):
+            for path, snapshot in self.deletions:
+                with ExitStack() as stack:
+                    source, target = [self.open_path(stack, side, path[:-1], result) for side in (0, 1)]
+                    name = path[-1]
+                    check_current(source, name, None)
+                    if name in case_collisions(source.entries().keys() | {name}):
+                        raise Conflict(f"Der Name „{name}“ kollidiert mit einem neuen Quelleintrag.")
+                    entry = target.describe(name)
+                    if self.deletion_tree(target, path, entry) != snapshot:
+                        raise Conflict(f"„{'/'.join(path)}“ wurde vor dem Spiegeln geändert.")
+                    if apply:
+                        self.trash(target, path, entry, 1)
+
+    def run_folder(self, name, entries, blocked):
+        state = self.begin(name)
+        previous = load(state, None)
+        result = previous
+        complete = False
+
+        def checkpoint(node):
+            nonlocal result
+            result = node
+
+        try:
+            if name in blocked:
+                self.conflict((name,), "Ordnername kollidiert mit einem anderen Eintrag", entries, previous)
+            elif any(entry and (not entry["folder"] or entry["special"]) for entry in entries):
+                self.conflict((name,), "ausgewählter Ordner ist durch einen anderen Eintrag belegt", entries, previous)
+            elif entries[0] is None and (not self.two_way or entries[1] is None and previous is None):
+                self.job["missing"] += 1
+                return
+            else:
+                result = self.reconcile(self.parents, entries, (name,), previous, checkpoint)
+                if self.mirror and not self.rows:
+                    self.delete_extras(result)
+            complete = True
+        finally:
+            save_state(state, result, previous)
+            conflicts.record(self.context, self.rows, complete=complete)
+        if not self.rows:
+            self.job["completed"] += 1
+
+    def resolve(self, decision):
+        row = conflicts.lookup(decision["id"], decision["revision"])
+        path = row["path"]
+        state = self.begin(path[0])
+        if row["context"] != self.context:
+            raise Conflict(conflicts.STALE)
+        node = load(state, None)
+        name = path[-1]
+        replacement = None
+        with ExitStack() as stack:
+            folders = [self.open_path(stack, side, tuple(path[:-1]), node) for side in (0, 1)]
+            entries = [folder.describe(name) for folder in folders]
+            sides = [self.first, 1 - self.first]
+            if all(map(regular, entries)):
+                choices = [choice for choice, side in zip(("source", "target"), sides)
+                           if (not self.mirror or side == 0) and self.can_replace(folders, entries, path, side)]
+                replacement = self.conflict_row(path, row["reason"], entries, choices)
+            if not replacement or replacement["revision"] != row["revision"]:
+                conflicts.replace(row, replacement)
+                raise Conflict(conflicts.STALE)
+            target = node
+            for segment in path[1:-1]:
+                target = target.get("children", {}).get(segment) if target else None
+            if not target or "children" not in target or decision["choice"] not in replacement["choices"]:
+                raise Conflict(conflicts.STALE)
+            resolved = self.decide(folders, entries, path, self.first if decision["choice"] == "source" else 1 - self.first)
+            target["children"][name] = resolved
+            atomic_write(state, json.dumps(node, separators=(",", ":"), sort_keys=True))
+        conflicts.replace(row)
+        self.job["completed"] = 1
 
 
 def execute(job, progress):
-    source_is_cloud = cloud.is_cloud(job["sourceVolume"])
-    local_side, cloud_side = ("target", "source") if source_is_cloud else ("source", "target")
-    local_volume, cloud_volume = job[f"{local_side}Volume"], job[f"{cloud_side}Volume"]
-    local_path = transfer.relative_path(job[local_side])
     with ExitStack() as stack:
-        local = stack.enter_context(open_folder(local_volume, job[local_side]))
-        remote = stack.enter_context(open_folder(cloud_volume, job[cloud_side], hashes=True))
-        local.writable()
-        remote.writable()
-        local_root, _ = stack.enter_context(transfer.volume_root(local_volume))
-        transfer.require_mount(local_root, local.mount)
-        directory = state_directory(local_volume, local_path, local, cloud_volume, remote)
-        sync = Sync(job, local_volume, local_path, local_root)
-        parents = (local, remote)
-        lists = [parent.entries() for parent in parents]
+        sync = Sync(job, stack)
+        if job.get("resolution"):
+            sync.resolve(job["resolution"])
+            progress(job)
+            return
+        lists = [parent.entries() for parent in sync.parents]
         blocked = case_collisions(lists[0].keys() | lists[1].keys())
         for name in job["folders"]:
-            before = sync.conflicts
             entries = [items.get(name) for items in lists]
-            if name in blocked:
-                sync.conflict((name,), "Ordnername kollidiert mit einem anderen Eintrag", None)
-                continue
-            if any(entry and (not entry["folder"] or entry["special"]) for entry in entries):
-                sync.conflict((name,), "ausgewählter Ordner ist durch einen anderen Eintrag belegt", None)
-                continue
-            key = hashlib.sha256(name.encode()).hexdigest()
-            state = directory / (key + ".json")
-            previous = load(state, None)
-            for parent, entry in zip(parents, entries):
-                check_current(parent, name, entry)
-            if not any(entries) and previous is None:
-                job["missing"] += 1
-            else:
-                result = sync.reconcile(parents, entries, (name,), previous)
-                if result != previous:
-                    if result is None:
-                        state.unlink(missing_ok=True)
-                    else:
-                        atomic_write(state, json.dumps(result, separators=(",", ":"), sort_keys=True))
-                if sync.conflicts == before:
-                    job["completed"] += 1
+            for parent, entry in zip(sync.parents, entries):
+                if not entry or not entry["special"]:
+                    check_current(parent, name, entry)
+            sync.run_folder(name, entries, blocked)
             progress(job)
-        if sync.conflicts:
-            details = ", ".join(sync.examples)
-            raise Conflict(f"Konflikte: {sync.conflicts}. Betroffene Einträge bleiben erhalten. {details}.")
+        if sync.total_conflicts:
+            job["conflicts"] = sync.total_conflicts
+            label = "Ein offener Konflikt" if sync.total_conflicts == 1 else f"{sync.total_conflicts} offene Konflikte"
+            examples = ", ".join(f"„{'/'.join(row['path'])}“" for row in sync.examples)
+            raise Conflict(f"{label}. {examples}. Details unter „Transferkonflikte“.")

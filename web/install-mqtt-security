@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd -- "$(dirname -- "$0")"
+[[ $(id -u) == 0 ]]
+[[ $(findmnt -nro SOURCE -M /) == /dev/mmcblk0p5 ]]
+[[ $(uname -m) == aarch64 ]]
+/usr/bin/python3 -c 'from paho.mqtt.client import CallbackAPIVersion'
+if ! getent passwd pelican-mqtt >/dev/null; then
+    useradd --system --user-group --home-dir /nonexistent --shell /usr/sbin/nologin pelican-mqtt
+fi
+if [[ $(id -nG pelican-mqtt) != pelican-mqtt ]]; then
+    echo "Das MQTT-Dienstkonto darf nur der eigenen Gruppe angehören." >&2
+    exit 1
+fi
+
+if [[ ! -d /etc/pelicannas ]]; then
+    install -d -o root -g root -m 0755 /etc/pelicannas
+fi
+install -d -o root -g root -m 0700 /var/lib/pelican-mqtt-power
+install -d -o root -g root -m 0755 /usr/local/lib/pelican-web
+was_active=false
+if systemctl is-active --quiet pelican-mqtt.service; then
+    was_active=true
+    systemctl stop pelican-mqtt.service
+fi
+# The previous bridge is stopped before copying its persisted replay timestamp.
+/usr/bin/python3 ./mqtt_security.py migrate
+install -m 0644 mqtt_*.py /usr/local/lib/pelican-web/
+install -m 0644 pelican-mqtt.service pelican-mqtt-power.socket pelican-mqtt-power@.service \
+    pelican-mqtt-recover.service /etc/systemd/system/
+systemctl daemon-reload
+if [[ $(systemctl show --property=User --value pelican-mqtt.service) != pelican-mqtt ||
+      $(systemctl show --property=Group --value pelican-mqtt.service) != pelican-mqtt ]]; then
+    echo "Ein lokaler systemd-Override ändert das isolierte MQTT-Dienstkonto." >&2
+    exit 1
+fi
+systemctl start pelican-mqtt-recover.service
+if [[ $was_active == true ]]; then
+    systemctl restart pelican-mqtt-power.socket
+    systemctl start pelican-mqtt.service
+fi

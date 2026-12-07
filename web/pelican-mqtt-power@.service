@@ -1,0 +1,18 @@
+[Unit]
+Description=Signierte PelicanNAS MQTT-Energieaktion
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/lib/pelican-web/mqtt_power.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+StateDirectory=pelican-mqtt-power
+StateDirectoryMode=0700
+RuntimeMaxSec=12s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX
+UMask=0077

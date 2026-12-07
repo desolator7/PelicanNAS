@@ -10,7 +10,8 @@ LOCK = Path("/run/pelican-power.lock")
 BUTTON_SERVICE = "pelican-power-button.service"
 STANDBY_MINUTES = (0, 5, 10, 15, 30, 60, 120, 240)
 FAN_PROFILES = ("balanced", "cool", "quiet", "extreme")
-BUTTON_ACTIONS = ("ignore", "poweroff", "reboot")
+USB_EJECT_ACTION = "usb-eject-all"
+BUTTON_ACTIONS = ("ignore", "poweroff", "reboot", USB_EJECT_ACTION)
 BUTTON_KEYS = {"buttonShort": "POWER_BUTTON_SHORT", "buttonLong": "POWER_BUTTON_LONG"}
 
 

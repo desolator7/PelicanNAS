@@ -181,6 +181,10 @@ function render(data) {
   el('connection').classList.add('online');
   el('model').textContent = data.model || 'WD My Cloud Home Duo';
   el('hostname').textContent = data.hostname;
+  const counts = data.driveCounts;
+  el('drive-counts').textContent = counts
+    ? `Datenträger gesamt: ${counts.sata + counts.usb} · SATA: ${counts.sata} · USB: ${counts.usb} (${counts.usbMounted} eingebunden, ${counts.usb - counts.usbMounted} nicht eingebunden)`
+    : 'Datenträgeranzahl nicht verfügbar.';
   el('os').textContent = data.os;
   el('kernel').textContent = `${data.kernel} (${data.arch})`;
   el('uptime').textContent = duration(data.uptime);
@@ -288,29 +292,43 @@ async function updatePower(body) {
   }
 }
 
+let eventRequest = 0;
+let auditLinkActive = false;
+
 async function loadEvents() {
   const category = el('event-category');
-  category.disabled = true;
+  const sourceName = category.value;
+  const revision = ++eventRequest;
   el('event-result').textContent = 'Ereignisse werden geladen …';
   try {
-    const { events } = await request(`/api/system/events?${category.value}`);
+    const audit = sourceName === 'audit';
+    const events = audit ? await request('/api/security/audit')
+      : (await request(`/api/system/events?${sourceName}`)).events;
+    if (revision !== eventRequest) return;
     const rows = events.map((event) => {
       const row = document.createElement('li');
       const source = document.createElement('small');
       source.textContent = [date(event.time), event.unit].filter(Boolean).join(' · ');
       const detail = document.createElement('p');
-      detail.textContent = event.message;
+      detail.textContent = audit ? [event.event, event.detail].filter(Boolean).join(' · ') : event.message;
       row.append(source, detail);
       return row;
     });
     el('event-list').replaceChildren(...rows);
     el('event-result').textContent = rows.length ? '' : 'Keine Ereignisse vorhanden.';
   } catch (error) {
+    if (revision !== eventRequest) return;
     el('event-list').replaceChildren();
     el('event-result').textContent = error.message;
-  } finally {
-    category.disabled = false;
   }
+}
+
+function openEventView() {
+  if (el('events').hidden) return;
+  const fromAuditLink = location.hash === '#sicherheitsprotokoll';
+  if (fromAuditLink || auditLinkActive) el('event-category').value = fromAuditLink ? 'audit' : 'services';
+  auditLinkActive = fromAuditLink;
+  loadEvents();
 }
 
 const systemDialog = el('system-power-dialog');
@@ -340,16 +358,20 @@ systemDialog.addEventListener('close', async () => {
   }
 });
 
-el('event-category').addEventListener('change', loadEvents);
-window.addEventListener('hashchange', () => {
-  if (location.hash === '#events' && !el('event-category').disabled) loadEvents();
+el('event-category').addEventListener('change', () => {
+  if (auditLinkActive) {
+    history.replaceState(null, '', '#events');
+    auditLinkActive = false;
+  }
+  loadEvents();
 });
-if (location.hash === '#events') loadEvents();
+window.addEventListener('hashchange', openEventView);
+openEventView();
 
 el('refresh').addEventListener('click', () => {
   refresh();
   updatePower();
-  if (location.hash === '#events' && !el('event-category').disabled) loadEvents();
+  if (!el('events').hidden) loadEvents();
 });
 el('power-form').addEventListener('submit', (event) => {
   event.preventDefault();

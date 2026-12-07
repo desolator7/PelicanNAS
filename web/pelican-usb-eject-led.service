@@ -1,0 +1,9 @@
+[Unit]
+Description=USB-Auswurf an der Front-LED anzeigen
+ConditionPathExists=/sys/class/leds/white:sys/trigger
+
+[Service]
+ExecStart=/usr/bin/python3 -u /usr/local/lib/pelican-web/usb_eject.py --led
+UMask=0077
+Restart=on-failure
+RestartSec=2s

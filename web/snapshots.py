@@ -158,7 +158,7 @@ def _confirmed(name: str) -> bool:
     )
 
 
-def _generation_timestamp(name: str) -> str | None:
+def generation_timestamp(name: str) -> str | None:
     match = re.match(r"pelican-(\d{8})T(\d{6})Z-[a-f0-9]{8}\Z", name)
     if not match:
         return None
@@ -171,13 +171,12 @@ def _generation_timestamp(name: str) -> str | None:
 
 def _names(root: Path) -> set[str]:
     try:
-        entries = root.iterdir()
-    except OSError:
+        return {
+            entry.name for entry in root.iterdir()
+            if GENERATION.fullmatch(entry.name) and entry.is_dir() and not entry.is_symlink()
+        }
+    except FileNotFoundError:
         return set()
-    return {
-        entry.name for entry in entries
-        if GENERATION.fullmatch(entry.name) and entry.is_dir() and not entry.is_symlink()
-    }
 
 
 def _valid_names(root: Path, replica: bool) -> set[str]:
@@ -208,7 +207,7 @@ def _snapshot_entries() -> list[dict[str, Any]]:
                 confirmed = False
         entries.append({
             "name": name,
-            "createdAt": _generation_timestamp(name),
+            "createdAt": generation_timestamp(name),
             "source": source_present,
             "replica": replica_present,
             "confirmed": confirmed,
@@ -249,7 +248,7 @@ def _jobs() -> list[dict[str, Any]]:
             item["id"] = path.name
             jobs.append(item)
     jobs.sort(key=lambda item: item.get("createdAt", ""), reverse=True)
-    return jobs[:24]
+    return jobs
 
 
 def _active_generations() -> set[str]:
@@ -257,6 +256,7 @@ def _active_generations() -> set[str]:
         str(job["generation"])
         for job in _jobs()
         if job.get("state") in {"queued", "running"} and GENERATION.fullmatch(str(job.get("generation", "")))
+        and ("copy" not in job or copy_job(job["id"])["state"] in {"queued", "running"})
     }
 
 
@@ -271,7 +271,7 @@ def status(include_snapshots: bool = False) -> dict[str, Any]:
         # user opens the snapshot browser.
         "snapshots": _snapshot_entries() if include_snapshots else [],
         "loaded": include_snapshots,
-        "jobs": _jobs(),
+        "jobs": _jobs()[:24],
         "restoresPath": str(RECOVERED),
     }
 
@@ -302,14 +302,25 @@ def _safe_relative(root: Path, relative: Any) -> Path:
     return current
 
 
-def _snapshot_root(name: str) -> tuple[Path, str]:
+def version_candidates() -> tuple[list[str], dict[str, bool]]:
+    mounts = _mount_state()
+    names = _names(SOURCE_SNAPSHOTS) if mounts["data"] else set()
+    if mounts["replica"]:
+        names |= _names(REPLICA_SNAPSHOTS) - {_pending_generation()}
+    return sorted(names, reverse=True), mounts
+
+
+def snapshot_root(name: str, mounts: dict[str, bool] | None = None) -> tuple[Path, str]:
     """Choose a complete read-only copy, preferring SATA 1."""
 
-    if _mounted(DATA, "data"):
+    _valid_name(name)
+    data_mounted = mounts["data"] if mounts is not None else _mounted(DATA, "data")
+    if data_mounted:
         candidate = SOURCE_SNAPSHOTS / name
         if _source_valid(candidate):
             return candidate, "data"
-    if _mounted(REPLICA, "replica"):
+    replica_mounted = mounts["replica"] if mounts is not None else _mounted(REPLICA, "replica")
+    if replica_mounted:
         if _pending_generation() == name:
             raise Conflict("Dieser Wiederherstellungspunkt wird noch empfangen.")
         candidate = REPLICA_SNAPSHOTS / name
@@ -328,7 +339,7 @@ def browse(fields: dict[str, Any]) -> dict[str, Any]:
     if not 1 <= limit <= 200 or not 0 <= offset <= 100000:
         raise ValueError("Die Seitengröße muss zwischen 1 und 200 liegen.")
     with replication_shared():
-        snapshot, source = _snapshot_root(name)
+        snapshot, source = snapshot_root(name)
         directory = _safe_relative(snapshot, fields.get("path"))
         children = sorted(directory.iterdir(), key=lambda item: (item.is_dir(), item.name.casefold(), item.name), reverse=True)
         page = list(itertools.islice(children, offset, offset + limit + 1))
@@ -373,11 +384,11 @@ def _replication_locked(wait: bool = False) -> Iterator[None]:
 
 
 @contextmanager
-def replication_shared() -> Iterator[None]:
+def replication_shared(*, wait: bool = False) -> Iterator[None]:
     REPLICATION_LOCK.parent.mkdir(mode=0o755, exist_ok=True)
     with REPLICATION_LOCK.open("a") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            fcntl.flock(lock, fcntl.LOCK_SH if wait else fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:
             raise Conflict("Replikation oder Wiederherstellung läuft bereits.") from None
         yield
@@ -399,9 +410,30 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
-def enqueue_restore(generation: str) -> dict[str, Any]:
+def copy_job(job_id: Any) -> dict[str, Any]:
+    if not isinstance(job_id, str):
+        raise ValueError("Ungültige Wiederherstellungskennung.")
+    try:
+        job = json.loads(_job_path(job_id).read_text())
+    except FileNotFoundError:
+        raise Conflict("Der Wiederherstellungsauftrag ist nicht mehr verfügbar.") from None
+    if "copy" not in job:
+        raise Conflict("Der Wiederherstellungsauftrag ist nicht mehr verfügbar.")
+    if job["state"] in {"queued", "running"}:
+        unit = f"pelican-snapshot-restore@{job_id}.service"
+        result = output("systemctl", "show", "-p", "ActiveState,Job", unit, check=False)
+        properties = dict(line.split("=", 1) for line in result.splitlines() if "=" in line)
+        if properties.get("ActiveState") in {"failed", "inactive"} and not properties.get("Job", "").strip("0"):
+            job = json.loads(_job_path(job_id).read_text())
+            if job["state"] in {"queued", "running"}:
+                job.update(state="failed", error="Die Wiederherstellung wurde unterbrochen.")
+    return job
+
+
+def enqueue_restore(generation: str, *, copy_path: str | None = None,
+                    replace_version: tuple[int, ...] | None = None) -> dict[str, Any]:
     with replication_shared():
-        source, origin = _snapshot_root(generation)
+        _, origin = snapshot_root(generation)
         job = {
             "id": secrets.token_hex(8),
             "generation": generation,
@@ -409,6 +441,10 @@ def enqueue_restore(generation: str) -> dict[str, Any]:
             "state": "queued",
             "createdAt": _now(),
         }
+        if copy_path is not None:
+            job["copy"] = copy_path
+            if replace_version is not None:
+                job["replaceVersion"] = replace_version
         _write_job(job)
     try:
         command("systemctl", "start", "--no-block", f"pelican-snapshot-restore@{job['id']}.service", timeout=15)
@@ -488,7 +524,6 @@ def _restore_worker(job_id: str) -> None:
     try:
         job = json.loads(path.read_text())
         generation = _valid_name(job.get("generation"))
-        origin = job.get("origin") if job.get("origin") in {"data", "replica"} else None
     except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
         raise Conflict("Der Wiederherstellungsauftrag ist ungültig.") from exc
     if job.get("state") not in {"queued", "running"}:
@@ -496,32 +531,36 @@ def _restore_worker(job_id: str) -> None:
     job.update({"state": "running", "startedAt": _now()})
     _write_job(job)
     try:
-        with _replication_locked(wait=True):
-            if not _mounted(DATA, "data"):
-                raise Conflict("Der Datenspeicher ist nicht eingehängt.")
-            source, current_origin = _snapshot_root(generation)
-            if origin and current_origin != origin:
-                # The preferred source may disappear while a queued job waits.
-                # A complete read-only copy is still safe to restore.
-                origin = current_origin
-            RECOVERED.mkdir(mode=0o750, exist_ok=True)
-            if RECOVERED.is_symlink() or RECOVERED.stat().st_uid != 0:
-                raise Conflict("Der Wiederherstellungsordner ist nicht sicher.")
-            target_name = f"{generation}-restore-{job_id[:8]}"
-            target = RECOVERED / target_name
-            if target.exists() or target.is_symlink():
-                raise Conflict("Das Wiederherstellungsziel existiert bereits.")
-            if current_origin == "data":
-                command("btrfs", "subvolume", "snapshot", str(source), str(target), timeout=600)
-            else:
-                _receive_to_target(source, target, job_id)
-            job["target"] = str(target)
+        if "copy" in job:
+            from file_manager import restore_snapshot_copy
+
+            job.update(restore_snapshot_copy(generation, job["copy"], job_id, job.get("replaceVersion")))
+        else:
+            _restore_subvolume(job, generation, job_id)
         job.update({"state": "done", "finishedAt": _now()})
-    except (Conflict, OSError, subprocess.SubprocessError) as exc:
+    except (Conflict, OSError, ValueError, RecursionError, subprocess.SubprocessError) as exc:
         job.update({"state": "failed", "finishedAt": _now(), "error": str(exc)[:240]})
     _write_job(job)
     if job.get("state") == "failed":
         raise Conflict(str(job.get("error", "Wiederherstellung fehlgeschlagen.")))
+
+
+def _restore_subvolume(job: dict[str, Any], generation: str, job_id: str) -> None:
+    with _replication_locked(wait=True):
+        if not _mounted(DATA, "data"):
+            raise Conflict("Der Datenspeicher ist nicht eingehängt.")
+        source, origin = snapshot_root(generation)
+        RECOVERED.mkdir(mode=0o750, exist_ok=True)
+        if RECOVERED.is_symlink() or RECOVERED.stat().st_uid != 0:
+            raise Conflict("Der Wiederherstellungsordner ist nicht sicher.")
+        target = RECOVERED / f"{generation}-restore-{job_id[:8]}"
+        if target.exists() or target.is_symlink():
+            raise Conflict("Das Wiederherstellungsziel existiert bereits.")
+        if origin == "data":
+            command("btrfs", "subvolume", "snapshot", str(source), str(target), timeout=600)
+        else:
+            _receive_to_target(source, target, job_id)
+        job["target"] = str(target)
 
 
 def _prune() -> dict[str, Any]:

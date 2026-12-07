@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from nas_common import Conflict, command, load, output, save
+from usb_operations import Interrupted, defer_interrupt, eject_state
 
 ROOT = Path("/srv/pelican/usb")
 REGISTRY = Path("/etc/pelicannas/access/usb.json")
@@ -81,10 +82,27 @@ def usb_features(node, device, interface):
     }
 
 
+def disk_id(path, node):
+    sequence = (node / "diskseq").read_text().strip()
+    return hashlib.sha256(f"{path}:{sequence}".encode()).hexdigest()[:16]
+
+
+def present_disks(disks):
+    """Filter stored disk IDs by the kernel’s per-attachment sequence number."""
+    present = {}
+    for identity, path in disks.items():
+        try:
+            if disk_id(path, Path("/sys/class/block") / Path(path).name) == identity:
+                present[identity] = path
+        except FileNotFoundError:
+            pass
+    return present
+
+
 def inventory(*, udev_only=False):
     properties = ("--properties-by", "udev") if udev_only else ()
     listing = output("lsblk", "--json", "--bytes", "--paths", "--tree",
-                     *properties, "-o", "PATH,TYPE,TRAN,MODEL,SERIAL,SIZE,FSTYPE,UUID,MOUNTPOINTS", timeout=10)
+                     *properties, "-o", "PATH,TYPE,TRAN,MODEL,SERIAL,SIZE,FSTYPE,UUID,LABEL,MOUNTPOINTS", timeout=10)
     devices = []
     for disk in json.loads(listing)["blockdevices"]:
         if disk["type"] != "disk" or disk["tran"] != "usb" or not USB.fullmatch(disk["path"]):
@@ -94,21 +112,35 @@ def inventory(*, udev_only=False):
             usb_device, interface = usb_location(node)
             if usb_device is None:
                 continue
-            sequence = (node / "diskseq").read_text().strip()
+            disk["id"] = disk_id(disk["path"], node)
         except OSError:
             continue
-        disk["id"] = hashlib.sha256(f"{disk['path']}:{sequence}".encode()).hexdigest()[:16]
         disk["features"] = usb_features(node, usb_device, interface)
         devices.append(disk)
     return devices
 
 
 def status(shares):
-    return {"disks": inventory(), "volumes": [
-        {"id": key, **volume, "mounted": mountpoint(key),
-         "shares": sorted(name for name, share in shares.items() if share["source"] == key)}
-        for key, volume in volumes().items()
-    ]}
+    disks = inventory()
+    available = {}
+    for disk, part in candidates(disks):
+        if part["uuid"]:
+            available.setdefault(part["uuid"].lower(), []).append((disk, part))
+    registered = []
+    for identity, volume in volumes().items():
+        mounted = mountpoint(identity)
+        matches = available.get(identity, [])
+        connected = bool(matches)
+        if mounted:
+            target = str(ROOT / identity)
+            matches = [(disk, part) for disk, part in matches if has_mountpoint(part, target)]
+        entry = {"id": identity, **volume, "mounted": mounted, "connected": connected,
+                 "shares": sorted(name for name, share in shares.items() if share["source"] == identity)}
+        if len(matches) == 1:
+            disk, part = matches[0]
+            entry.update(disk=disk["id"], path=part["path"])
+        registered.append(entry)
+    return {"disks": disks, "volumes": registered}
 
 
 def volumes():
@@ -129,6 +161,10 @@ def candidates(disks):
                  if part["type"] == "part" and USB.fullmatch(part["path"])]
         for part in parts or [disk]:
             yield disk, part
+
+
+def has_mountpoint(part, target):
+    return any(target in (entry.get("mountpoints") or []) for entry in [part, *part.get("children", [])])
 
 
 def remember(identity, disk, part, *, mounted):
@@ -165,6 +201,8 @@ def device(request, *, whole=False):
     disk = next((entry for entry in inventory() if entry["id"] == request.get("disk")), None)
     if disk is None:
         raise Conflict("Das ursprüngliche USB-Gerät ist nicht mehr angeschlossen.")
+    if disk["id"] in eject_state()["disks"]:
+        raise Conflict("Das USB-Gerät wurde zum Auswerfen vorgemerkt. Ziehe es ab und schließe es erneut an.")
     path = request.get("path")
     if whole:
         if path == disk["path"]:
@@ -297,8 +335,9 @@ def ntfs_maintenance(request, *, repair):
             raise ValueError("Bitte ein direkt erkanntes NTFS-Volume auswählen.")
         target = backing
         if not repair:
-            loop = command("losetup", "--find", "--show", "--read-only", backing,
-                           pass_fds=(fd,), text=True, timeout=10).stdout.strip()
+            with defer_interrupt():
+                loop = command("losetup", "--find", "--show", "--read-only", backing,
+                               pass_fds=(fd,), text=True, timeout=10).stdout.strip()
             target = loop
         arguments = {"pass_fds": (fd,), "check": False, "text": True, "errors": "replace"}
         run = command("ntfsfix", "--clear-dirty" if repair else "--no-action", target,
@@ -384,12 +423,13 @@ def format_disk(request):
     device(request)
     mapper = None
     command("wipefs", "--all", "--lock=yes", "--", path, timeout=15)
-    if value is not None:
-        command("cryptsetup", "luksFormat", "--batch-mode", "--type", "luks2", *PBKDF,
-                "--key-file", "-", path, input=value, timeout=45)
-        mapper = open_luks(path, probe(path, "UUID"), value)
-        path = "/dev/mapper/" + mapper
     try:
+        if value is not None:
+            command("cryptsetup", "luksFormat", "--batch-mode", "--type", "luks2", *PBKDF,
+                    "--key-file", "-", path, input=value, timeout=45)
+            with defer_interrupt():
+                mapper = open_luks(path, probe(path, "UUID"), value)
+            path = "/dev/mapper/" + mapper
         if fs == "btrfs":
             command("mkfs.btrfs", "-f", "--nodiscard", path, timeout=60)
         else:
@@ -411,6 +451,23 @@ def valid_uuid(filesystem, value):
     return UUID.fullmatch(value)
 
 
+def validate_label(value):
+    if isinstance(value, str):
+        value = value.strip()
+        if 1 <= len(value) <= 80 and all(char.isprintable() for char in value):
+            return value
+    raise ValueError("Der Anzeigename muss 1 bis 80 druckbare Zeichen enthalten.")
+
+
+def rename(request):
+    identity = request.get("volume")
+    registry = volumes()
+    if not isinstance(identity, str) or identity not in registry:
+        raise Conflict("Das USB-Volume ist nicht mehr registriert.")
+    registry[identity]["label"] = validate_label(request.get("label"))
+    save(REGISTRY, registry)
+
+
 def attach(request, *, file_gid, expected=None):
     disk, part = device(request)
     path = part["path"]
@@ -420,6 +477,9 @@ def attach(request, *, file_gid, expected=None):
     identity = probe(path, "UUID").lower()
     if not valid_uuid(outer_fs, identity):
         raise ValueError("Zum Einbinden wird ein Dateisystem oder LUKS-Container mit UUID benötigt.")
+    if "uuid" in request and request["uuid"] != identity:
+        raise Conflict("Das ausgewählte USB-Volume wurde seit der Erkennung gewechselt.")
+    label = validate_label(request["label"]) if "label" in request else None
     if identity in internal_ids():
         raise Conflict("Die Volume-UUID ist bereits für einen internen Datenträger reserviert.")
     if mountpoint(identity):
@@ -442,12 +502,13 @@ def attach(request, *, file_gid, expected=None):
     old = previous.get(identity)
     if auto is None:
         auto = bool(old and old.get("autoMount"))
-    mounted = False
+    mount_attempted = False
     try:
         if encrypted:
             value = key(request)
             device(request)
-            mapper = open_luks(path, identity, value)
+            with defer_interrupt():
+                mapper = open_luks(path, identity, value)
             path = "/dev/mapper/" + mapper
         if encrypted:
             fs, fs_uuid = probe(path, "TYPE"), probe(path, "UUID").lower()
@@ -480,15 +541,18 @@ def attach(request, *, file_gid, expected=None):
         if not encrypted:
             device(request)
         try:
+            mount_attempted = True
             command("mount", *mode, "-t", driver, "-o", options, "--", path, str(target), timeout=30)
         except subprocess.CalledProcessError as exc:
             if write_requested:
                 raise Conflict("Das Volume konnte nicht schreibbar eingebunden werden. "
                                "Prüfe das Dateisystem oder versuche es schreibgeschützt.") from exc
             raise
-        mounted = True
-        volume = {"label": (disk["model"] or disk["path"]).strip(), "fsUuid": fs_uuid,
-                  "filesystem": fs, "encrypted": encrypted}
+        filesystem_label = probe(path, "LABEL") if encrypted else part.get("label")
+        volume = {"label": label or (old and old["label"]) or filesystem_label or
+                  (disk["model"] or disk["path"]).strip(),
+                  "fsUuid": fs_uuid, "filesystem": fs, "encrypted": encrypted,
+                  "serial": disk.get("serial"), "filesystemLabel": filesystem_label or None}
         actual = output("findmnt", "-nro", "VFS-OPTIONS", "--mountpoint", str(target)).split(",")
         if ("rw" if write_requested else "ro") not in actual:
             raise Conflict("Der gewünschte Schreibschutzmodus konnte nicht bestätigt werden.")
@@ -498,10 +562,10 @@ def attach(request, *, file_gid, expected=None):
         remember(identity, disk, part, mounted=True)
         previous[identity] = volume
         save(REGISTRY, previous)
-    except (ValueError, Conflict, OSError, subprocess.SubprocessError):
-        if mounted:
+    except (ValueError, Conflict, Interrupted, OSError, subprocess.SubprocessError):
+        if mount_attempted and mountpoint(identity):
             command("umount", "--", str(target))
-        if mapper:
+        if mapper and (Path("/dev/mapper") / mapper).exists():
             command("cryptsetup", "close", mapper)
         raise
 

@@ -6,6 +6,7 @@ import sys
 import access
 import transfer_jobs
 import usb
+import usb_operations
 from nas_common import Conflict, command, load, locked, save
 
 
@@ -49,6 +50,7 @@ def reconcile():
     if changed:
         save(usb.CONNECTIONS, connections)
 
+    ejected = usb_operations.eject_state()["disks"]
     for identity, volume in enabled.items():
         if identity in connections or usb.mountpoint(identity):
             continue
@@ -58,6 +60,8 @@ def reconcile():
                 print(f"USB {identity}: UUID ist mehrfach angeschlossen.", file=sys.stderr)
             continue
         disk, part = matches[0]
+        if disk["id"] in ejected:
+            continue
         try:
             usb.attach({"disk": disk["id"], "path": part["path"], "keyMode": "smb",
                         "write": not volume.get("readOnly", volume["filesystem"] in usb.COMPATIBLE_FILESYSTEMS)},
@@ -78,7 +82,9 @@ def reconcile():
 
 if __name__ == "__main__":
     try:
-        with locked():
+        with usb_operations.operation(), locked():
             reconcile()
+    except (usb_operations.Ejecting, usb_operations.Interrupted):
+        pass
     except Conflict as exc:
         print(exc, file=sys.stderr)

@@ -17,14 +17,17 @@ flowchart TB
     NAS --> Storage["Datenträger und Datensicherung"]
     NAS --> System["System und Heimautomatisierung"]
     Web --> Access["SMB- und SFTP-Freigaben mit Benutzerrechten"]
-    Web --> Transfer["Manuelle und geplante Ordnertransfers"]
+    Web --> Versions["Dateiversionen aus Btrfs-Snapshots"]
+    Web --> Transfer["Kopieren, Spiegeln und 2-Wege-Sync"]
     Transfer --> Cloud["Google Drive, OneDrive und Nextcloud"]
     Storage --> SATA["SATA 1 → SATA 2 · Btrfs-Snapshot-Replikation"]
     Storage --> Health["SMART, Btrfs-Scrubs und Wiederherstellung"]
-    Storage --> USB["USB-Volumes und automatisches Einbinden"]
+    Storage --> USB["USB-Automatik und Auswerfen per Powertaste"]
     Storage --> Crypto["LUKS2 mit Netzwerkentsperrung über SMB"]
     System --> Power["SATA-Standby, Lüfterprofile und Powertaste"]
-    System --> HA["Home Assistant über MQTT Discovery"]
+    System --> Network["IPv4-Einstellungen mit Notfallzugang"]
+    System --> Security["Sitzungsverwaltung, Zugriffsrechte und Sicherheitsprotokoll"]
+    System --> HA["Home Assistant über MQTT Discovery mit TLS"]
 ```
 
 ## Architektur
@@ -137,7 +140,7 @@ Die Probe arbeitet mit regulären Dateien. Sie installiert Kernel, Device Tree u
 
 ### Netzwerkentsperrung über SMB
 
-Die verschlüsselten LUKS2-Schlüsseldateien liegen auf einem SMB-Server deiner Wahl. Hinterlege auf der Duo in `/etc/pelicannas/smb-unlock/host` den DNS-Namen oder die IPv4-Adresse dieses Servers. Gib beim Einrichten den Namen der Freigabe, ein SMB-Konto mit Leserechten und bei Bedarf den Unterordner an. Lege die mit `age` verschlüsselten Dateien `pelicannas-data.age` und `pelicannas-replica.age` in dieser Freigabe ab. Die private `age`-Identität verbleibt auf der Duo unter `/etc/pelicannas/smb-unlock/identity.agekey`. Die Befehle `discover` und `credentials` lesen das SMB-Passwort verdeckt ein und übertragen es im SSH-Kanal an die Duo. Der letzte Befehl prüft die Anmeldung und den Zugriff auf den konfigurierten Ordner. `verify` prüft zusätzlich Abruf und Entschlüsselung beider Dateien, wenn die Prüfsummen der beiden Klartextschlüssel als `smb-data-key.sha256` und `smb-replica-key.sha256` unter `.work/network-unlock/` liegen.
+Installiere zuerst die Programme aus [SATA-Datenträger einrichten](#sata-datenträger-einrichten). Die verschlüsselten LUKS2-Schlüsseldateien liegen auf einem SMB-Server deiner Wahl. Hinterlege auf der Duo in `/etc/pelicannas/smb-unlock/host` den DNS-Namen oder die IPv4-Adresse dieses Servers. Gib beim Einrichten den Namen der Freigabe, ein SMB-Konto mit Leserechten und bei Bedarf den Unterordner an. Lege die mit `age` verschlüsselten Dateien `pelicannas-data.age` und `pelicannas-replica.age` in dieser Freigabe ab. Die private `age`-Identität verbleibt auf der Duo unter `/etc/pelicannas/smb-unlock/identity.agekey`. Die Befehle `discover` und `credentials` lesen das SMB-Passwort verdeckt ein und übertragen es im SSH-Kanal an die Duo. Der letzte Befehl prüft die Anmeldung und den Zugriff auf den konfigurierten Ordner. `verify` prüft zusätzlich Abruf und Entschlüsselung beider Dateien, wenn die Prüfsummen der beiden Klartextschlüssel als `smb-data-key.sha256` und `smb-replica-key.sha256` unter `.work/network-unlock/` liegen.
 
 ```bash
 read -r -p 'IPv4-Adresse der Duo: ' NAS_IP
@@ -149,7 +152,7 @@ read -r -p 'Unterordner der Schlüsseldateien (optional): ' SMB_FOLDER
 ./scripts/smb-network-key check "$NAS_IP"
 ```
 
-SATA 1 ist als `pelican-data` unter `/srv/pelican/data` eingehängt. Dort liegen das Subvolume `storage` mit den Verzeichnissen `shares` und `backups` sowie das Verzeichnis `snapshots`. SATA 2 ist als `pelican-replica` unter `/srv/pelican/replica` eingehängt und nimmt die replizierten Snapshots auf. Beide Platten verwenden getrennte LUKS2-Container und Btrfs-Dateisysteme. Je ein eigener Wiederherstellungsschlüssel und eine Kopie des LUKS2-Headers liegen im geschützten Ordner `out/luks-recovery/`. Die Dateien `data.key` und `replica.key` sind für die separate Sicherung in einem Passwortmanager vorgesehen.
+SATA 1 ist als `pelican-data` unter `/srv/pelican/data` eingehängt. Dort liegen das Subvolume `storage` mit den Verzeichnissen `shares` und `backups` sowie das Verzeichnis `snapshots`. SATA 2 ist als `pelican-replica` unter `/srv/pelican/replica` eingehängt und nimmt die replizierten Snapshots auf. Beide Platten verwenden getrennte LUKS2-Container und Btrfs-Dateisysteme. Bewahre die Wiederherstellungsschlüssel beider Platten und die LUKS2-Header-Sicherungen getrennt vom NAS auf. Das Provisionierungsskript legt die Header-Sicherungen im Arbeitsverzeichnis unter `/run` ab. Sichere sie vor dem nächsten Neustart an einem geschützten Ort.
 
 ### SATA-Datenträger einrichten
 
@@ -180,29 +183,41 @@ Der erste Lauf überträgt das ganze Subvolume. Folgeläufe verwenden den jüngs
 
 ### Webinterface im Heimnetz
 
-Das Webinterface ist unter `https://<NAS-Adresse>:8443/` erreichbar. Die NAS-Adresse steht in der DHCP-Geräteliste des Routers. Der Standardbenutzer ist `admin`. Für einen anderen Benutzernamen schreibe ihn in `/etc/pelicannas/web/username` und starte `pelican-web.service` neu. Vor einem Update kannst du dort den bisherigen Benutzernamen hinterlegen. Die Datei muss für den Dienstbenutzer `pelican-web` lesbar sein. Passwort-Hash und TLS-Dateien liegen in demselben Verzeichnis.
+Das Webinterface ist unter `https://<NAS-Adresse>:8443/` erreichbar. Die NAS-Adresse steht in der DHCP-Geräteliste des Routers. Der Standardbenutzer ist `admin`. Für einen anderen Benutzernamen schreibe ihn in `/etc/pelicannas/web/username` und starte `pelican-web.service` neu. Vor einem Update kannst du dort den bisherigen Benutzernamen hinterlegen. Die Datei muss für den Dienstbenutzer `pelican-web` lesbar sein. Passwort-Hash und TLS-Dateien liegen in demselben Verzeichnis. Nach der ersten erfolgreichen Anmeldung mit dem bisherigen Passwort speichert der Dienst einen Argon2id-Hash mit eigenem Zufallssalt in `password.phc`. Das gilt auch für bestehende HTTP-Basic-Clients. Das Debian-Paket `python3-argon2` wird benötigt.
 
-Webinterface, SMB und SFTP verwenden das direkt verbundene IPv4-Netz von `eth0` sowie Loopback. Falls die Ethernet-Schnittstelle anders heißt, hinterlege ihren Namen in `/etc/pelicannas/lan-interface`. SMB und SFTP lassen sich im Webinterface weiter auf IPv4-Quellnetze einschränken. Prüfe gespeicherte Freigabenetze nach einem Subnetzwechsel. Für Cloud-OAuth verwende die HTTPS-Adresse deiner Installation und registriere die im Webinterface angezeigte Rückleitungsadresse beim Anbieter.
+Webinterface, SMB und SFTP verwenden das direkt verbundene IPv4-Netz von `eth0` sowie Loopback. Falls die Ethernet-Schnittstelle anders heißt, hinterlege ihren Namen in `/etc/pelicannas/lan-interface`. Unter **System → Netzwerk** stehen LAN-Status und IP-Konfiguration. Dort lassen sich SMB und SFTP weiter auf IPv4-Quellnetze einschränken. Prüfe gespeicherte Freigabenetze nach einem Subnetzwechsel. Für Cloud-OAuth verwende die HTTPS-Adresse deiner Installation und registriere die im Webinterface angezeigte Rückleitungsadresse beim Anbieter.
 
-Die HTML-Anmeldeseite verwendet die vorhandenen Web-Zugangsdaten. Eine Anmeldung gilt bis zur Abmeldung, einem Neustart des Webdiensts oder dem Ablauf nach zwölf Stunden. Das Menü gliedert sich in **System**, **Datenträger** und **Dateizugriff**. Die Fragezeichen an Bedienelementen zeigen Erklärungen per Maus, Tastatur oder Antippen.
+Unter **System → Netzwerk → IPv4-Einstellungen** wechselt die Hauptadresse zwischen DHCP und manueller Konfiguration. Der Notfallzugang benötigt das von `web/install-access` eingerichtete systemd-networkd-Profil und `pelican-lan-emergency.service`. Zum Wiederherstellen der Hauptadresse stelle den Ethernet-Adapter eines Rechners im selben Netz auf **169.254.77.2/16** und öffne **https://169.254.77.1:8443/**. Melde dich mit den üblichen Web-Zugangsdaten an. Die Notfall-Adresse bietet ausschließlich IPv4-Einstellungen an.
+
+Die HTML-Anmeldeseite verwendet die vorhandenen Web-Zugangsdaten. Eine Anmeldung gilt bis zur Abmeldung, einem Neustart des Webdiensts oder dem Ablauf nach zwölf Stunden. Das Menü gliedert sich in **System**, **Datenträger**, **Dateizugriff** und **Monitoring**. Die Fragezeichen an Bedienelementen zeigen Erklärungen per Maus, Tastatur oder Antippen.
 
 Die Oberfläche zeigt Systeminformationen, Arbeitsspeicher, eMMC, Temperaturen, Lüfterdrehzahl und die beiden SATA-Datenträger. Unter **Speicherzustand** lassen sich pro SATA-Platte alle gemeldeten SMART-Attribute mit Rohwert, Normwert, Tiefstwert und Grenzwert aufklappen. Grenzwertverletzungen und auffällige Fehlerzähler stehen oben, gefolgt von Sektor-, Übertragungs- und Betriebswerten. Während eine Platte im Standby ist, zeigt die Ansicht die zuletzt gespeicherte Messung mit Zeitstempel. [smartctl-Handbuch](https://manpages.debian.org/trixie/smartmontools/smartctl.8.en.html#A,)
 
 Im Replikationsbereich lassen sich die Uhrzeit und der tägliche Zeitplan ändern, ein Lauf manuell starten und bestätigte Wiederherstellungspunkte ansehen. Der Webserver läuft unter einem eigenen Dienstkonto. Ein lokaler Systemdienst führt die fest definierten Verwaltungsaktionen aus.
 
+### Sicherheit
+
+Unter **System → Sicherheit** kannst du das Webpasswort ändern und bei **Zugriffsrechte** die Dateikonten und ihre Rechte pro Freigabe bearbeiten. Passwortänderungen erfordern das aktuelle Passwort und beenden alle Websitzungen. Unter **Monitoring → Verbindungen** siehst du die aktiven SMB-, SFTP- und Websitzungen. Andere Websitzungen lassen sich dort einzeln oder gemeinsam beenden.
+
+**MQTT-Zugang** verwaltet Broker, Benutzername und Passwort. Neue Verbindungen verwenden standardmäßig TLS mit Zertifikatsprüfung. Eine private CA kann als PEM-Zertifikat hinterlegt werden. TLS ohne Zertifikatsprüfung und unverschlüsseltes MQTT unterstützen Telemetrie und Discovery. Signierte Befehle zum Neustart oder Herunterfahren erfordern geprüftes TLS, ein gemeinsames Geheimnis und den aktivierten Schalter für Energieaktionen. **Verbindung testen** verwendet eine eigene MQTT-Client-ID. **Testen und übernehmen** prüft die Anmeldung vor dem Wechsel und stellt bei fehlgeschlagener Übernahme die vorherige Konfiguration wieder her.
+
 ### Energieoptionen
 
-Unter **System → Energie → Gerät steuern** kannst du das NAS nach Bestätigung herunterfahren oder neu starten. Die Aktion startet nach fünf Sekunden. **System → Log-Ereignisse** zeigt bis zu 60 aktuelle Einträge aus dem Journal. Die Auswahl wechselt zwischen PelicanNAS-Diensten und systemweiten Warnungen und Fehlern.
+Unter **System → Energie → Gerät steuern** kannst du das NAS nach Bestätigung herunterfahren oder neu starten. Die Aktion startet nach fünf Sekunden.
+
+**Monitoring → Log-Ereignisse** zeigt die letzten Ereignisse aus PelicanNAS-Diensten, systemweite Warnungen und Fehler oder das Sicherheitsprotokoll mit Anmeldungen und Änderungen an Zugängen, Freigaben und MQTT.
 
 Unter **Energie** lässt sich der SATA-Standby deaktivieren oder auf 5 Minuten bis 4 Stunden einstellen. Die Leerlaufzeit zählt für jede Platte einzeln. Standardmäßig sind 30 Minuten eingestellt. Die Dienste übernehmen Änderungen aus `/etc/pelicannas/power.conf` im laufenden Betrieb.
 
 Die Lüfterprofile heißen **Ausgewogen**, **Kühl**, **Leise** und **Extrem leise**. In **Extrem leise** gibt der SoC bis einschließlich 45 °C PWM 48 vor, bis 50 °C PWM 64, bis 55 °C PWM 96, bis 60 °C PWM 128 und unter 65 °C PWM 192. Ab 65 °C gilt PWM 255. Die wärmere aktive SATA-Platte kann eine höhere Stufe vorgeben. Für den Wechsel auf PWM 48 muss sie unter 30 °C liegen. Beim Erwärmen steigt die Mindeststufe ab 32 °C SATA auf PWM 64, ab 35 °C auf 128, ab 40 °C auf 192 und ab 45 °C auf 255. Bei Sensorfehlern oder zu niedriger Drehzahl läuft der Lüfter mit voller Leistung.
 
-Für kurzes Drücken und Halten ab zwei Sekunden kann die Powertaste unabhängig **Keine Aktion**, **Herunterfahren** oder **Neustart** auslösen. Beide Aktionen sind anfangs deaktiviert. `pelican-power-button.service` verwendet `python3-libgpiod` und liest die Powertaste auf ISO-GPIO 22. Die Unit liegt unter `hardware/` und startet `power_button.py` aus `/usr/local/lib/pelican-web/`. WD dokumentiert für fünf Sekunden Halten eine erzwungene Abschaltung. [WD-Handbuch](https://documents.westerndigital.com/content/dam/doc-library/en_us/assets/public/wd/product/external-storage/my_cloud/my_cloud_home/user-manual-my-cloud-home.pdf#page=10)
+Für kurzes Drücken und Halten ab zwei Sekunden kann die Powertaste unabhängig **Keine Aktion**, **Herunterfahren**, **Neustart** oder **Alle USB-Geräte auswerfen (forciert)** auslösen. Beide Aktionen sind anfangs deaktiviert. `pelican-power-button.service` verwendet `python3-libgpiod` und liest die Powertaste auf ISO-GPIO 22. Die Unit liegt unter `hardware/` und startet `power_button.py` aus `/usr/local/lib/pelican-web/`. WD dokumentiert für fünf Sekunden Halten eine erzwungene Abschaltung. [WD-Handbuch](https://documents.westerndigital.com/content/dam/doc-library/en_us/assets/public/wd/product/external-storage/my_cloud/my_cloud_home/user-manual-my-cloud-home.pdf#page=10)
+
+Beim forcierten Auswerfen bricht PelicanNAS laufende USB-Dateiaktionen, Scrubs und Transfers ab und leert die USB-Transferwarteschlange. Es hängt die USB-Volumes regulär aus und prüft die Datenträger auf weitere Belegung. Die weiße Front-LED blinkt schnell beim Auswerfen (150 ms an, 150 ms aus) und langsam nach erfolgreichem Abschluss (500 ms an, 500 ms aus). Ein kurzer Impuls mit langer Pause (150 ms an, 1.350 ms aus) meldet einen Fehler, zum Beispiel wenn ein außerhalb von PelicanNAS eingebundener Datenträger noch belegt ist. Ziehe die Datenträger erst bei langsamem Blinken ab. Nach dem Abziehen des letzten betroffenen Datenträgers kehrt die LED zur vorherigen Einstellung zurück. Die automatische Einbindung greift wieder nach erneutem Anschließen.
 
 ### Home Assistant
 
-`pelican-mqtt.service` benötigt `python3-paho-mqtt` und liest seine Zugangsdaten über systemd aus `/etc/pelicannas/mqtt.json` (root, Modus 0600). Die Felder heißen `host`, `port`, `username`, `password` und `command_secret`. Für TLS stehen außerdem `tls` und optional `ca_file` zur Verfügung. Brokeradresse und Port stammen aus dieser Konfiguration.
+`pelican-mqtt.service` benötigt `python3-paho-mqtt` und läuft unter dem eigenen Dienstkonto `pelican-mqtt`. systemd lädt das Brokerprofil aus `/etc/pelicannas/mqtt.json` (root, Modus 0600). Das gemeinsame Signaturgeheimnis für Energieaktionen wird bei der Migration in eine separate rootgeschützte Datei übernommen. Es kann am NAS als root mit `python3 /usr/local/lib/pelican-web/mqtt_security.py set-command-secret` eingerichtet werden. Auf Home Assistant muss dasselbe Geheimnis konfiguriert sein.
 
 MQTT Discovery legt das Gerät **PelicanNAS** mit Erreichbarkeit, SoC-Temperatur, Lüfterdrehzahl, Laufzeit, RAM-Auslastung und freiem eMMC-Speicher an. Die Messwerte kommen einmal pro Minute aus dem Kernel und dem eMMC-Dateisystem. SATA-Platten werden dabei weder abgefragt noch geweckt.
 
@@ -214,19 +229,19 @@ Unter **Freigaben** lassen sich SMB und SFTP einzeln einschalten. Eine Freigabe 
 
 Unter **USB** zeigt **USB neu erkennen** die angeschlossenen Datenträger und ihre Partitionen. **Neue GPT mit einer Partition** belegt den gesamten USB-Datenträger mit einer Partition. Anschließend lässt sich die Partition als Btrfs oder ext4 formatieren. Beide Aktionen erfordern die Eingabe des angezeigten Gerätepfads. Optional schützt LUKS2 die Partition mit einer eigenen Passphrase oder dem bereits hinterlegten Schlüssel für SATA 1 auf dem SMB-Schlüsselserver. Ein bestehender LUKS-Container kann mit seinem bisherigen Schlüssel geöffnet oder um eine zusätzliche Passphrase ergänzt werden.
 
-Jedes USB-Laufwerk hat eine eigene Auswahl unter **Partitionen und Aktionen**. Die Anzeige nennt die ausgehandelte USB-Linkrate. Unter **USB-Details** stehen Speichertransport (UAS oder Bulk-Only), USB-Energiezustand, Discard und die Sektorgrößen, soweit der Kernel sie meldet.
+Unter **Geräte und Volumes** erscheinen angeschlossene Laufwerke mit ihren Volumes sowie registrierte Volumes, deren Laufwerk gerade fehlt. Beim ersten Einbinden kannst du einen Anzeigenamen vergeben. Über **Umbenennen** lässt er sich später ändern. Jedes angeschlossene Laufwerk hat eine eigene Auswahl unter **Partitionen und Aktionen**. Die Anzeige nennt die ausgehandelte USB-Linkrate. Unter **USB-Details** stehen Speichertransport (UAS oder Bulk-Only), USB-Energiezustand, Discard und die Sektorgrößen, soweit der Kernel sie meldet.
 
 Unter **USB-Details → Autosuspend-Einstellung** kannst du für unterstützte USB-Geräte **Aus** oder **Automatisch** mit einer Leerlaufzeit in Sekunden wählen. Geräte mit USB-Seriennummer behalten die Einstellung nach erneutem Anschließen und einem Neustart. Bei Geräten ohne USB-Seriennummer gilt sie bis zum Abziehen. [Linux-Kernel-Dokumentation zu USB-Energiesparen](https://docs.kernel.org/driver-api/usb/power-management.html)
 
-Über **Einbinden** werden USB-Volumes als Datenträger für Freigaben wählbar. Btrfs und ext4 verwenden Freigabeordner unter `pelican-shares`. Vorhandene exFAT- und NTFS-Volumes werden als Ganzes freigegeben. Der Schreibzugriff ist beim Einbinden voreingestellt. Für Schreibschutz entfernst du das Häkchen bei **Schreibzugriff erlauben**. Mit **Schreibzugriff erlauben** können SMB- und SFTP-Benutzer schreiben, sofern sie das Freigaberecht **Lesen und schreiben** haben. NTFS verwendet den Kernel-Treiber NTFS3 mit seiner Prüfung des Dateisystemzustands. [Linux-Kernel-Dokumentation zu NTFS3](https://docs.kernel.org/filesystems/ntfs3.html)
+Über **Einbinden** werden USB-Volumes als Datenträger für Freigaben wählbar. Btrfs und ext4 verwenden Freigabeordner unter `pelican-shares`. Vorhandene exFAT- und NTFS-Volumes werden als Ganzes freigegeben. Beim ersten Einbinden ist der Schreibzugriff voreingestellt. Beim erneuten Einbinden schlägt PelicanNAS den zuletzt gespeicherten Schreibmodus vor. Mit **Schreibzugriff erlauben** können SMB- und SFTP-Benutzer schreiben, sofern sie das Freigaberecht **Lesen und schreiben** haben. NTFS verwendet den Kernel-Treiber NTFS3 mit seiner Prüfung des Dateisystemzustands. [Linux-Kernel-Dokumentation zu NTFS3](https://docs.kernel.org/filesystems/ntfs3.html)
 
 Für direkt erkannte NTFS-Volumes bietet **Partitionen und Aktionen** eine lesende **NTFS-Kurzprüfung** und **NTFS reparieren**. Die Reparatur erfordert ein ausgehängtes Volume und die Bestätigung des Gerätepfads. PelicanNAS führt `ntfsfix --clear-dirty` aus und kontrolliert danach die NTFS-Prüfmarkierung. Für beide Aktionen benötigt die Duo das Debian-Paket `ntfs-3g`. Eine vollständige NTFS-Prüfung mit Reparatur erfolgt über `chkdsk /f` unter Windows. [Debian-Handbuch zu ntfsfix](https://manpages.debian.org/trixie/ntfs-3g/ntfsfix.8.en.html)
 
-Unter **Speicherzustand → USB-Volumes** stehen der Einhängestatus und bei eingebundenen Volumes die Kapazität. Für eingebundenes Btrfs kannst du einen Scrub ohne automatische Reparatur starten. Bei direkt erkanntem NTFS führen die Wartungsaktionen zum USB-Dialog. Der automatische Scrub-Zeitplan gilt für SATA 1 und SATA 2. [Btrfs-Dokumentation](https://btrfs.readthedocs.io/en/latest/btrfs-scrub.html)
+Unter **Speicherzustand → USB-Volumes** stehen die Seriennummer des Laufwerks, das Dateisystem-Label, der Einhängestatus und bei eingebundenen Volumes die Kapazität. Für eingebundenes Btrfs kannst du einen Scrub ohne automatische Reparatur starten. Bei direkt erkanntem NTFS führen die Wartungsaktionen zum USB-Dialog. Der automatische Scrub-Zeitplan gilt für SATA 1 und SATA 2. [Btrfs-Dokumentation](https://btrfs.readthedocs.io/en/latest/btrfs-scrub.html)
 
-Unter **Registrierte USB-Volumes** aktiviert **Automatik einschalten** für ein eingebundenes Volume das Einbinden beim NAS-Start und beim Anstecken. Beim erstmaligen Einbinden kannst du die Automatik direkt auswählen. LUKS-Volumes benötigen dafür den vorhandenen SATA-1-Schlüssel vom SMB-Schlüsselserver. Bei vorübergehend unerreichbarem SMB-Schlüsselserver versucht das NAS die Entsperrung erneut. Die Automatik übernimmt den zuletzt gespeicherten Schreibmodus.
+Das Häkchen **Beim NAS-Start und Anstecken automatisch einbinden** lässt sich beim Einbinden oder am eingebundenen Volume setzen. LUKS-Volumes benötigen dafür den vorhandenen SATA-1-Schlüssel vom SMB-Schlüsselserver. Bei vorübergehend unerreichbarem SMB-Schlüsselserver versucht das NAS die Entsperrung erneut. Die Automatik übernimmt den zuletzt gespeicherten Schreibmodus.
 
-**Auswerfen** hängt das Volume aus und schließt bei LUKS zusätzlich den Container. Bis zum erneuten Anstecken oder NAS-Start bleibt das ausgeworfene Volume ausgehängt. **Automatik ausschalten** speichert die Einstellung für künftige Starts und Anschlüsse. Die tägliche Snapshot-Replikation umfasst die Freigaben auf SATA 1. USB-Daten benötigen einen separaten Sicherungsablauf.
+**Auswerfen** hängt das Volume aus und schließt bei LUKS zusätzlich den Container. Das ausgeworfene Volume kann direkt über **Einbinden** wieder verfügbar gemacht werden. Die Automatik greift wieder beim erneuten Anstecken oder NAS-Start. Durch Entfernen des Häkchens kannst du sie auch bei ausgeworfenen oder abgezogenen Volumes ausschalten. Die tägliche Snapshot-Replikation umfasst die Freigaben auf SATA 1. USB-Daten benötigen einen separaten Sicherungsablauf.
 
 Mit **Registrierung entfernen** kannst du ein ausgehängtes Volume aus der Liste löschen, auch wenn der Datenträger fehlt oder inzwischen neu formatiert wurde. Die Aktion entfernt die Automatik und gegebenenfalls die zugehörigen Freigaben samt Zugriffsrechten nach Bestätigung. Dateien auf dem Datenträger bleiben erhalten.
 
@@ -240,6 +255,8 @@ Für **Kopieren** oder **Verschieben** wählst du Dateien und Ordner aus, öffne
 
 Ein Klick auf einen Dateinamen lädt die Datei herunter. Die Mehrfachauswahl unterstützt bis zu 50 Einträge. Beim Download mehrerer Einträge oder eines Ordners erzeugt PelicanNAS ein ZIP-Archiv direkt für den Browser. Links und Spezialdateien werden beim Download von Ordnern übersprungen.
 
+Für eine ausgewählte Datei oder einen Ordner auf SATA 1 zeigt **Vorgängerversionen** die vorhandenen Snapshot-Stände am selben Pfad. Die Liste enthält den Sicherungszeitpunkt, die Dateigröße und das gespeicherte Änderungsdatum. Die Version lässt sich direkt herunterladen oder als neue Kopie neben dem aktuellen Eintrag wiederherstellen. Bei Dateien setzt **Aktuelle Datei ersetzen** nach Bestätigung die gewählte Version an den Originalpfad und legt den bisherigen Stand in den Papierkorb. Bei Ordnern läuft die Wiederherstellung im Hintergrund und überspringt Links und Spezialdateien.
+
 ### Cloud-Speicher einrichten
 
 Installiere auf dem ARM64-NAS `rclone` mit `apt install rclone` und aktualisiere das Webinterface mit `web/install-access`. Unter **Dateizugriff → Cloud → Cloud verbinden** wählst du Google Drive, OneDrive oder Nextcloud. Anzeigename, Startordner und Schreibschutz lassen sich später unter **Einstellungen** ändern. Verwenden gespeicherte Jobs die Verbindung, müssen sie vor dem Wechsel des Startordners angepasst oder entfernt werden. [Debian-Paket für ARM64](https://packages.debian.org/trixie/arm64/rclone)
@@ -252,21 +269,31 @@ PelicanNAS speichert Cloud-Zugangsdaten in root-geschützten Rclone-Konfiguratio
 
 ### Manuelle und automatische Ordnertransfers
 
-Unter **Dateimanager → Ordner übertragen** wählst du zwei unterschiedliche Speicher und bis zu 24 Ordner aus demselben Quellverzeichnis. Möglich sind Verbindungen zwischen SATA 1, USB-Volumes und Cloud-Speichern. **Neuer Ordner** legt einen Unterordner im aktuellen Ziel an und öffnet ihn.
+Unter **Dateimanager → Ordner übertragen** wählst du zwei Speicher und bis zu 24 Ordner. **Neuer Ordner** legt einen Unterordner im aktuellen Ziel an und öffnet ihn.
 
-**Kopieren** legt neue Ordner an und meldet gleichnamige Ziele als Konflikte. **Synchronisieren** ergänzt und aktualisiert Dateien einseitig in Richtung Ziel und erhält zusätzliche Dateien im Ziel. **Verschieben** verlangt eine Bestätigung und entfernt jeden Quellordner nach erfolgreicher Übertragung. Bei Transfers mit Cloud-Beteiligung prüft PelicanNAS den übertragenen Dateiinhalt vor dem Entfernen der Quelle. Kopieren und Synchronisieren überspringen Links und Spezialdateien.
+- **1-Weg-Kopieren** bietet **Neue Ordner anlegen**, **Vorhandene Zielordner abgleichen** und **Ziel spiegeln**. Beim Abgleichen bleiben zusätzliche Zieldateien erhalten. Die Spiegelung legt zusätzliche Zieldateien und -ordner in den PelicanNAS-Papierkorb. Bei fehlender Quelle, Lesefehlern oder offenen Konflikten überspringt die Spiegelung die Löschungen im betroffenen Ordnerpaar.
+- **1-Weg-Verschieben** entfernt jeden Quellordner nach erfolgreicher Übertragung. Mit **SHA-256 vergleichen und Hashbericht erstellen** siehst du im herunterladbaren JSONL-Bericht pro Datei den Pfad, beide Prüfwerte und das Ergebnis. Stimmen die Prüfwerte nicht überein, bleibt der betroffene Quellordner erhalten.
+- **2-Wege-Sync** verbindet gleichnamige Ordner auf SATA 1 oder einem USB-Volume mit einem Cloud-Speicher. Wähle die beiden übergeordneten Ordner und markiere den Namen auf einer Seite. Bereits per 1-Weg-Kopieren übertragene Dateien können als Ausgangsbestand dienen. Beim ersten Abgleich übernimmt PelicanNAS einseitig vorhandene Dateien und vergleicht gleichnamige Dateien anhand der Cloud-Prüfsumme, soweit vorhanden. Andernfalls verwendet es Größe und Änderungszeit in der Genauigkeit des Anbieters. Dafür werden keine Cloud-Dateien zum Vergleich heruntergeladen.
 
-Bei **Kopieren von OneDrive nach SATA 1** überträgt Rclone den ausgewählten Ordner mit zwei parallelen Dateiübertragungen in den Zwischenordner. PelicanNAS vergleicht den Quellbestand vor und nach der Kopie und prüft die Liste und Größen der Zieldateien, bevor es den Ordner im Ziel veröffentlicht. Die Anzeige nennt auch innerhalb eines Ordners den Stand in Dateien und Bytes sowie die Transferrate. [Rclone Copy](https://rclone.org/commands/rclone_copy/)
+Nach dem ersten 2-Wege-Abgleich übernimmt PelicanNAS neue Dateien, Änderungen und Löschungen in beide Richtungen. Übernommene Löschungen landen im PelicanNAS-Papierkorb. Wird eine Datei auf einer Seite gelöscht und auf der anderen geändert, übernimmt PelicanNAS die geänderte Datei auf beide Speicher.
+
+Beim Abgleich kannst du **Konflikt melden**, eine Speicherseite bevorzugen oder bei eindeutig unterscheidbaren Änderungszeiten die neuere Version übernehmen. Beim Spiegeln kannst du Konflikte melden oder die Quellversion übernehmen. Unter **Transferkonflikte** lassen sich offene Dateikonflikte einzeln entscheiden. Wird die bestehende Datei ersetzt, bleibt ihre vorige Version im Papierkorb wiederherstellbar. Bei Datei-Ordner-Kollisionen und mehrdeutigen Namen prüfst du die betroffenen Einträge im Dateimanager. Beim Kopieren in neue Ordner und beim Verschieben kann ein belegter Zielordner den Auftrag stoppen oder übersprungen werden.
+
+Bei **1-Weg-Kopieren von OneDrive nach SATA 1** überträgt Rclone den ausgewählten Ordner mit zwei parallelen Dateiübertragungen in den Zwischenordner. PelicanNAS vergleicht den Quellbestand vor und nach der Kopie und prüft die Liste und Größen der Zieldateien, bevor es den Ordner im Ziel veröffentlicht. Die Anzeige nennt auch innerhalb eines Ordners den Stand in Dateien und Bytes sowie die Transferrate. [Rclone Copy](https://rclone.org/commands/rclone_copy/)
 
 Unter der Fortschrittsanzeige lassen sich diese Kopieraufträge pausieren, fortsetzen oder abbrechen. Beim Fortsetzen verwendet PelicanNAS vollständige Dateien aus dem Zwischenordner wieder, wenn Größe und Änderungszeit zur Quelle passen. Eine teilweise geschriebene Datei wird neu übertragen. Beim Abbrechen bleiben bereits veröffentlichte Ordner im Ziel.
 
-Mit **Automatischen Job einrichten** speicherst du dieselbe Ordnerauswahl für einen täglichen oder wöchentlichen Zeitplan in Europe/Berlin. Bei einem USB-Volume kann auch das automatische Einhängen einen Lauf auslösen. Sind zwei USB-Volumes beteiligt, müssen beide eingebunden sein. Automatische Kopier- und Verschiebejobs schreiben bei jedem Lauf in einen eigenen datierten Unterordner. Synchronisieren verwendet den gewählten Zielordner direkt. Fehlt ein Speicher zum Termin, läuft der Job zum nächsten passenden Auslöser. Fehlende Quellordner werden im Ergebnis ausgewiesen.
+Mit **Automatischen Job einrichten** speicherst du dieselbe Ordnerauswahl und Konfliktregel. Abgleich, Spiegelung und 2-Wege-Sync arbeiten im gewählten Ziel und können jede Minute, täglich oder wöchentlich laufen. Bei einem USB-Volume kann auch das automatische Einhängen einen Lauf auslösen. Kopierjobs mit der Option **Neue Ordner anlegen** und Verschiebejobs schreiben pro Lauf in einen datierten Unterordner. Wähle diesen als übergeordneten Ordner auf der Zielseite aus, um ihn als Ausgangsbestand zu verwenden. Bestehende Jobs für den einseitigen Abgleich behalten ihre Funktion. Fehlt ein Speicher zum Termin, läuft der Job zum nächsten passenden Auslöser.
 
 Unter **Automatische Transferjobs** kannst du Jobs bearbeiten, pausieren, entfernen oder sofort starten. Die Liste zeigt den letzten Lauf mit Auslöser, Zeitpunkt und Ergebnis. Die Aufträge laufen nacheinander auf dem NAS weiter, wenn du den Browser schließt. Die Jobdefinitionen liegen unter `/etc/pelicannas/transfer-jobs`. Der bei der Webinstallation aktivierte `pelican-transfer-schedule.timer` prüft die Zeitpläne jede Minute.
 
 Webinterface, Dienste, Konten, Samba-Kennwortdatenbank und Konfiguration liegen auf der eMMC. Die SFTP-Verzeichnisse auf der eMMC enthalten Einhängepunkte für die tatsächlichen Freigabeordner. Auf der eMMC werden dabei keine Kopien der Freigabedateien abgelegt. LUKS-Passphrasen werden bei der jeweiligen Aktion verarbeitet und nicht in der Webkonfiguration gespeichert.
 
-## Teststufen
+## Tests
+
+Führe die Tests aus dem Projektordner mit `python3 -m unittest discover -s web/tests` aus. Die Tests für die Webanmeldung benötigen `python3-argon2`. Die Transfer-Tests verwenden Rclone und einen lokalen WebDAV-Testserver.
+
+### Testumgebungen
 
 | Umgebung | Aufgabe |
 | --- | --- |

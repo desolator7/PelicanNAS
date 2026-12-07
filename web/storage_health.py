@@ -16,6 +16,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import usb
+import usb_operations
 from nas_common import Conflict, atomic_write, command, load, output
 
 BERLIN = ZoneInfo("Europe/Berlin")
@@ -307,26 +308,34 @@ def usb_health():
     registered = usb.volumes()
     entries = {}
     ntfs_tools = shutil.which("ntfsfix") and shutil.which("ntfsinfo")
-    for disk in usb.inventory():
-        parts = disk.get("children") or [disk]
-        for part in parts:
-            fs = part.get("fstype")
-            identity = (part.get("uuid") or "").lower()
-            if not identity or fs not in usb.MOUNT_FILESYSTEMS | {"crypto_LUKS"}:
-                continue
-            known = registered.get(identity, {})
-            entry = {"id": identity, "label": known.get("label") or disk.get("model") or part["path"],
-                     "filesystem": known.get("filesystem", fs), "encrypted": fs == "crypto_LUKS",
-                     "path": part["path"], "connected": True}
-            if fs == "ntfs" and ntfs_tools:
-                mounted = any(part.get("mountpoints") or [])
-                options = output("findmnt", "-rn", "-o", "VFS-OPTIONS", "--source", part["path"],
-                                 check=False).splitlines() if mounted else []
-                entry["ntfs"] = {"disk": disk["id"], "path": part["path"], "repair": not mounted,
-                                 "check": not mounted or bool(options) and all("ro" in line.split(",") for line in options)}
-            entries[identity] = entry
+    for disk, part in usb.candidates(usb.inventory()):
+        fs = part.get("fstype")
+        identity = (part.get("uuid") or "").lower()
+        if not identity or fs not in usb.MOUNT_FILESYSTEMS | {"crypto_LUKS"}:
+            continue
+        if identity in entries and not usb.has_mountpoint(part, str(usb.ROOT / identity)):
+            continue
+        known = registered.get(identity, {})
+        label = part.get("label")
+        if fs == "crypto_LUKS":
+            mapper = next((child for child in part.get("children", []) if child.get("type") == "crypt"), None)
+            inner_label = mapper.get("label") if mapper is not None else known.get("filesystemLabel")
+            label = inner_label or label
+        entry = {"id": identity, "label": known.get("label") or label or disk.get("model") or part["path"],
+                 "serial": disk.get("serial"), "filesystemLabel": label,
+                 "filesystem": known.get("filesystem", fs), "encrypted": fs == "crypto_LUKS",
+                 "path": part["path"], "connected": True}
+        if fs == "ntfs" and ntfs_tools:
+            mounted = any(part.get("mountpoints") or [])
+            options = output("findmnt", "-rn", "-o", "VFS-OPTIONS", "--source", part["path"],
+                             check=False).splitlines() if mounted else []
+            entry["ntfs"] = {"disk": disk["id"], "path": part["path"], "repair": not mounted,
+                             "check": not mounted or bool(options) and all("ro" in line.split(",") for line in options)}
+        entries[identity] = entry
     for identity, volume in registered.items():
         entry = entries.setdefault(identity, {"id": identity, "label": volume["label"],
+                                              "serial": volume.get("serial"),
+                                              "filesystemLabel": volume.get("filesystemLabel"),
                                               "filesystem": volume["filesystem"],
                                               "encrypted": volume["encrypted"], "connected": False})
         mount = usb_mount(identity, volume)
@@ -480,7 +489,11 @@ def main(argv=None):
     elif len(argv) == 2 and argv[0] == "--scrub-role":
         scrub_role(argv[1])
     elif len(argv) == 2 and argv[0] == "--scrub-usb":
-        scrub_usb(argv[1])
+        try:
+            with usb_operations.operation():
+                scrub_usb(argv[1])
+        except (usb_operations.Ejecting, usb_operations.Interrupted) as exc:
+            raise SystemExit(str(exc)) from None
     else:
         raise SystemExit("Aufruf: --record-smart | --scrub-all")
 

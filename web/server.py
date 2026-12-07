@@ -4,7 +4,6 @@
 import base64
 import binascii
 import hashlib
-import hmac
 import ipaddress
 import json
 import secrets
@@ -17,9 +16,11 @@ from html import escape
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Lock
+from threading import BoundedSemaphore, Lock
 from urllib.parse import parse_qsl, quote, urlsplit
 
+import security_audit
+import web_security
 import file_stream
 import lan
 
@@ -27,11 +28,13 @@ FILES = Path(__file__).with_name("static")
 CONFIG = Path("/etc/pelicannas/web")
 ADDRESS = ("0.0.0.0", 8443)
 CONTROL = "/run/pelican-web-control.sock"
+# The socket unit serves eight requests. Queue bursts from dashboard tabs here.
+CONTROL_SLOTS = BoundedSemaphore(4)
 SESSION_COOKIE = "__Host-pelican-session"
 SESSION_SECONDS = 12 * 60 * 60
 RETRY_SECONDS = 60
-MAX_ATTEMPTS = 6
 ASSETS = {"/": ("index.html", "text/html; charset=utf-8"),
+          "/security.js": ("security.js", "text/javascript; charset=utf-8"),
           "/interface.js": ("interface.js", "text/javascript; charset=utf-8"),
           "/style.css": ("style.css", "text/css; charset=utf-8"),
           "/familjen-grotesk.woff2": ("familjen-grotesk.woff2", "font/woff2"),
@@ -45,6 +48,7 @@ ASSETS = {"/": ("index.html", "text/html; charset=utf-8"),
           "/file-manager.js": ("file-manager.js", "text/javascript; charset=utf-8"),
           "/snapshots.js": ("snapshots.js", "text/javascript; charset=utf-8"),
           "/storage-health.js": ("storage-health.js", "text/javascript; charset=utf-8"),
+          "/lan-ipv4.js": ("lan-ipv4.js", "text/javascript; charset=utf-8"),
           "/sessions.js": ("sessions.js", "text/javascript; charset=utf-8")}
 PUBLIC_ASSETS = {"/style.css", "/familjen-grotesk.woff2", "/ibm-plex-sans.woff2",
                  "/cloud/oauth/callback", "/cloud-oauth.js"}
@@ -54,18 +58,34 @@ FEATURES = {
     "/api/sessions": "sessions",
     "/api/transfer": "transfer",
     "/api/transfer/jobs": "transfer_jobs",
+    "/api/transfer/conflicts": "transfer_conflicts",
     "/api/cloud": "cloud",
 }
 
 
 def control(operation, **fields):
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-        conn.settimeout(165 if operation == "usb_update" else 85)
-        conn.connect(CONTROL)
-        conn.sendall(json.dumps({"operation": operation, **fields}, ensure_ascii=False).encode() + b"\n")
-        with conn.makefile("rb") as reply:
-            limit = 1048576 if operation.startswith("transfer_jobs_") else 262144
-            return json.loads(reply.readline(limit + 1))
+    if not CONTROL_SLOTS.acquire(timeout=12):
+        raise TimeoutError("Der Systemdienst ist ausgelastet.")
+    try:
+        read_only = operation.endswith("_status") or operation in ("status", "security_audit", "system_events")
+        # A finished systemd socket instance can still count toward MaxConnections.
+        # Only retry reads; a lost response to an update has an unknown outcome.
+        for delay in (0, 0.3, 0.8, 1.5):
+            if delay:
+                time.sleep(delay)
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+                    conn.settimeout(165 if operation == "usb_update" else 85)
+                    conn.connect(CONTROL)
+                    conn.sendall(json.dumps({"operation": operation, **fields}, ensure_ascii=False).encode() + b"\n")
+                    with conn.makefile("rb") as reply:
+                        limit = 1048576 if operation.startswith("transfer_jobs_") else 262144
+                        return json.loads(reply.readline(limit + 1))
+            except (ConnectionResetError, BrokenPipeError, json.JSONDecodeError):
+                if not read_only or delay == 1.5:
+                    raise
+    finally:
+        CONTROL_SLOTS.release()
 
 
 @contextmanager
@@ -97,7 +117,8 @@ def file_query(query, *, multi=False):
     return fields
 
 
-class Handler(BaseHTTPRequestHandler):
+class Handler(web_security.SecurityHandler, BaseHTTPRequestHandler):
+    root_call = staticmethod(control)
     server_version = "PelicanNAS"
     sys_version = ""
 
@@ -124,22 +145,6 @@ class Handler(BaseHTTPRequestHandler):
     def reply_json(self, status, value, headers=()):
         self.respond(status, json.dumps(value, ensure_ascii=False).encode(), "application/json; charset=utf-8", headers)
 
-    def credential_status(self, user, password):
-        client = self.client_address[0]
-        now = time.monotonic()
-        with self.server.auth_lock:
-            attempts = [t for t in self.server.failed.get(client, []) if now - t < RETRY_SECONDS]
-            if len(attempts) >= MAX_ATTEMPTS:
-                return 429, "Zu viele Anmeldeversuche. Bitte warte eine Minute."
-            valid = user == self.server.username and hmac.compare_digest(
-                hashlib.sha256(password).hexdigest(), self.server.password_hash
-            )
-            if valid:
-                self.server.failed.pop(client, None)
-                return 200, ""
-            self.server.failed[client] = [*attempts, now]
-            return 401, "Benutzername oder Passwort ist falsch."
-
     def session_token(self):
         try:
             cookie = SimpleCookie(self.headers.get("Cookie", "")).get(SESSION_COOKIE)
@@ -150,8 +155,8 @@ class Handler(BaseHTTPRequestHandler):
     def has_session(self):
         token = self.session_token()
         with self.server.auth_lock:
-            expires = self.server.sessions.get(token, 0)
-            if expires > time.monotonic():
+            session = self.server.sessions.get(token)
+            if session and session["expires"] > time.monotonic():
                 return True
             self.server.sessions.pop(token, None)
             return False
@@ -199,7 +204,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/logout":
             with self.server.auth_lock:
-                self.server.sessions.pop(self.session_token(), None)
+                removed = self.server.sessions.pop(self.session_token(), None)
+            if removed:
+                security_audit.record("logout", self.client_address[0])
             self.redirect("/login", self.session_header("", 0))
             return
         try:
@@ -214,23 +221,32 @@ class Handler(BaseHTTPRequestHandler):
         except (KeyError, ValueError):
             self.login_page(400, "Bitte gib einen gültigen Benutzernamen und ein Passwort ein.")
             return
-        status, error = self.credential_status(user, password)
+        token = secrets.token_urlsafe(32)
+        status, error = self.credential_status(user, password, login_token=token)
         if status != 200:
             self.login_page(status, error)
             return
-        token = secrets.token_urlsafe(32)
-        now = time.monotonic()
-        with self.server.auth_lock:
-            self.server.sessions.pop(self.session_token(), None)
-            self.server.sessions = {
-                key: expires for key, expires in self.server.sessions.items() if expires > now
-            }
-            self.server.sessions[token] = now + SESSION_SECONDS
         self.redirect("/", self.session_header(token, SESSION_SECONDS))
+
+    def emergency(self):
+        return self.connection.getsockname()[0] == str(lan.EMERGENCY_IP)
+
+    def lan_ipv4_request(self, data=None):
+        if not self.has_session() or (data is not None and
+                self.headers.get("Origin") != "https://" + self.headers.get("Host", "")):
+            self.reply_json(403, {"error": "Eine Websitzung auf diesem NAS ist erforderlich."})
+            return
+        if data is None:
+            self.answer_control("lan_ipv4_status")
+        else:
+            self.answer_control("lan_ipv4_update", fields=data)
 
     def allow_client(self):
         client = ipaddress.ip_address(self.client_address[0])
-        if client in lan.LOOPBACK or any(client in network for network in lan.networks()):
+        if self.emergency():
+            if client in lan.EMERGENCY_NET:
+                return True
+        elif client in lan.LOOPBACK or any(client in network for network in lan.networks()):
             return True
         self.reply_json(403, {"error": "Zugriff nur aus dem Heimnetz."})
         return False
@@ -296,13 +312,22 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply_json(503, {"error": "Der Dateidienst antwortet gerade nicht."})
 
     def handle_file_get(self, route):
+        version_action = {
+            "/api/files/versions": "versions",
+            "/api/files/versions/download": "version-download",
+            "/api/files/versions/restore": "version-status",
+        }.get(route.path)
         download = route.path == "/api/files/download"
         try:
             fields = file_query(route.query, multi=download)
         except ValueError:
             self.reply_json(400, {"error": "Ungültige Dateiparameter."})
             return
-        if download:
+        if version_action == "version-download":
+            self.serve_download({**fields, "action": version_action})
+        elif version_action:
+            self.handle_files({**fields, "action": version_action})
+        elif download:
             self.serve_download({**fields, "action": "download"})
         else:
             action = "trash-list" if route.path == "/api/files/trash" else "list"
@@ -329,7 +354,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError
                 fields = json.loads(self.rfile.read(length))
                 if not isinstance(fields, dict) or fields.get("action") not in (
-                    "delete", "mkdir", "rename", "copy", "move", "restore", "purge"
+                    "delete", "mkdir", "rename", "copy", "move", "restore", "purge", "version-restore"
                 ):
                     raise ValueError
         except ValueError:
@@ -342,6 +367,14 @@ class Handler(BaseHTTPRequestHandler):
             return
         route = urlsplit(self.path)
         path = route.path
+        emergency = self.emergency()
+        if emergency and path not in {"/", "/login", "/api/lan/ipv4", "/lan-ipv4.js", "/style.css",
+                                      "/familjen-grotesk.woff2", "/ibm-plex-sans.woff2"}:
+            self.reply_json(403, {"error": "Über die Notfall-Adresse ist nur die IPv4-Konfiguration erreichbar."})
+            return
+        if path == "/api/lan/ipv4":
+            self.lan_ipv4_request()
+            return
         if path == "/login":
             if self.has_session():
                 self.redirect("/")
@@ -353,11 +386,21 @@ class Handler(BaseHTTPRequestHandler):
                 self.redirect("/login")
                 return
             filename, content_type = ASSETS[path]
+            if emergency and path == "/":
+                filename = "lan-emergency.html"
             self.respond(200, (FILES / filename).read_bytes(), content_type)
             return
         if not self.authorize_api():
             return
-        if path in {"/api/files", "/api/files/download", "/api/files/trash"}:
+        if path in ("/api/security", "/api/security/audit", "/api/security/mqtt"):
+            if not self.has_session():
+                self.reply_json(403, {"error": "Bitte im Webinterface anmelden."})
+            elif path == "/api/security":
+                self.security_state()
+            else:
+                self.answer_control("security_audit" if path.endswith("/audit") else "mqtt_status")
+        elif path in {"/api/files", "/api/files/download", "/api/files/trash", "/api/files/versions",
+                    "/api/files/versions/download", "/api/files/versions/restore"}:
             self.handle_file_get(route)
         elif path == "/api/transfer/report":
             try:
@@ -394,6 +437,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         route = urlsplit(self.path)
         path = route.path
+        if self.emergency() and path not in {"/login", "/logout", "/api/lan/ipv4"}:
+            self.reply_json(403, {"error": "Über die Notfall-Adresse ist nur die IPv4-Konfiguration erreichbar."})
+            return
         if path in {"/login", "/logout"}:
             self.handle_auth_form(path)
             return
@@ -415,7 +461,16 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             self.reply_json(400, {"error": "Ungültige Anfrage."})
             return
-        if path == "/api/replication/schedule":
+        if path == "/api/lan/ipv4":
+            self.lan_ipv4_request(data)
+        elif path in ("/api/security", "/api/security/mqtt"):
+            if not self.has_session() or self.headers.get("Origin") != "https://" + self.headers.get("Host", ""):
+                self.reply_json(403, {"error": "Eine Websitzung auf diesem NAS ist erforderlich."})
+            elif path.endswith("/mqtt"):
+                self.answer_control("mqtt_change", fields=data)
+            else:
+                self.security_change(data)
+        elif path == "/api/replication/schedule":
             self.answer_control("schedule", time=data.get("time"), enabled=data.get("enabled"))
         elif path == "/api/replication/run":
             self.answer_control("replicate")
@@ -450,7 +505,8 @@ class Server(ThreadingHTTPServer):
             self.username = b"admin"
         if not self.username or b":" in self.username:
             raise ValueError("Ungültiger Benutzername für das Webinterface.")
-        self.password_hash = (CONFIG / "password.sha256").read_text().strip()
+        self.hash_lock = Lock()
+        self.session_seconds = SESSION_SECONDS
         self.auth_lock = Lock()
         self.failed = {}
         self.sessions = {}

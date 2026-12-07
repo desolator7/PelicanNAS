@@ -1,23 +1,26 @@
 [Unit]
 Description=PelicanNAS MQTT für Home Assistant
-Wants=network-online.target
-Requires=pelican-web-control.socket
-After=network-online.target pelican-web-control.socket
+Wants=network-online.target pelican-mqtt-power.socket
+Requires=pelican-mqtt-recover.service
+After=network-online.target pelican-mqtt-power.socket pelican-mqtt-recover.service
+ConditionPathExists=/etc/pelicannas/mqtt.json
 
 [Service]
-User=pelican-web
-Group=pelican-web
+User=pelican-mqtt
+Group=pelican-mqtt
 LoadCredential=mqtt.json:/etc/pelicannas/mqtt.json
-StateDirectory=pelican-mqtt
-StateDirectoryMode=0700
+RuntimeDirectory=pelican-mqtt
+RuntimeDirectoryMode=0700
 ExecStart=/usr/bin/python3 /usr/local/lib/pelican-web/mqtt_bridge.py
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 UMask=0077
 Restart=on-failure
 RestartSec=10s
+TimeoutStopSec=6s
 
 [Install]
 WantedBy=multi-user.target

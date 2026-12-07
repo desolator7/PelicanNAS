@@ -107,6 +107,7 @@ def status():
     }
     state["sources"] = {"sata": "SATA 1 · repliziert", **usb.sources()}
     state["readOnlySources"] = [key for key, volume in usb.volumes().items() if volume.get("readOnly")]
+    state["mountedSources"] = sorted(usb.mounts())
     state["sataReady"] = sata_ready()
     state["networks"] = network_state(state)
     return state

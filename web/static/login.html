@@ -7,16 +7,19 @@
   <title>Anmelden | PelicanNAS</title>
   <link rel="stylesheet" href="./style.css">
 </head>
-<body class="login-page">
+<body>
+  <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" focusable="false">
+    <symbol id="icon-device" viewBox="0 0 32 32"><rect x="6" y="2.5" width="20" height="27" rx="2"/><path d="M6 17h20M10 21h7m-7 4h7m4-4h1m-1 4h1"/><path class="device-led" d="M13 13.5h6"/></symbol>
+  </svg>
   <header class="top">
     <div class="top-inner">
-      <a class="brand" href="/" aria-label="PelicanNAS, Startseite"><span class="brand-mark" aria-hidden="true"></span>PelicanNAS</a>
+      <a class="brand" href="/" aria-label="PelicanNAS, Startseite"><svg class="icon brand-mark" aria-hidden="true" focusable="false"><use href="#icon-device"></use></svg>PelicanNAS</a>
     </div>
   </header>
   <main class="login-main">
     <div class="login-panel">
       <div class="login-identity">
-        <span class="login-device brand-mark" aria-hidden="true"></span>
+        <svg class="icon login-device" aria-hidden="true" focusable="false"><use href="#icon-device"></use></svg>
         <p class="login-product">PelicanNAS</p>
         <p>NAS-Verwaltung im Heimnetz</p>
       </div>
