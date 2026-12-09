@@ -1,0 +1,9 @@
+[Unit]
+Description=Aufträge für PelicanNAS-Rettungssticks
+[Socket]
+ListenStream=/run/pelican-recovery.sock
+SocketMode=0600
+Accept=yes
+MaxConnections=4
+[Install]
+WantedBy=sockets.target

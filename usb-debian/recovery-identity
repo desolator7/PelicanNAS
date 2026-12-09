@@ -1,0 +1,19 @@
+#!/bin/bash
+set -eu
+umask 077
+runtime=/run/pelican-recovery-ssh
+mkdir -p "$runtime/root"
+key=$runtime/ssh_host_ed25519_key
+# Reuse the pinned host identity only in RAM when the installed root is readable.
+if mount -t ext4 -o ro,noload,nodev,nosuid,noexec /dev/mmcblk0p5 "$runtime/root"; then
+    source=$runtime/root/etc/ssh/ssh_host_ed25519_key
+    if [[ -f $source && ! -L $source ]] &&
+       [[ $(ssh-keygen -y -f "$source" | cut -d' ' -f1,2) == "$(cut -d' ' -f1,2 /etc/ssh/pelican-expected-host.pub)" ]]; then
+        install -m 0600 "$source" "$key"
+    fi
+    umount "$runtime/root"
+fi
+if [[ ! -s $key ]]; then
+    ssh-keygen -q -t ed25519 -N '' -f "$key"
+fi
+ssh-keygen -lf "$key" > /dev/console

@@ -560,12 +560,6 @@
   el('files-browse').addEventListener('click', () => showTrash(false));
   el('files-trash').addEventListener('click', () => showTrash(true));
   createMenu.addEventListener('click', () => showPopup(el('files-create-popup'), createMenu));
-  el('files-transfer-link').addEventListener('click', () => {
-    const panel = el('transfer-panel');
-    panel.open = true;
-    panel.scrollIntoView();
-    panel.querySelector('summary').focus({ preventScroll: true });
-  });
   function dismissOutside(event) {
     if (openMenu && !openMenu.panel.contains(event.target) && !openMenu.trigger.contains(event.target)) closePopup();
   }

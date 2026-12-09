@@ -1,0 +1,53 @@
+#!/bin/bash
+set -euo pipefail
+export LC_ALL=C
+die() { echo "$*" >&2; exit 1; }
+action=${1:-}
+[[ $action == --verify || $action == --restore ]] || die 'Aufruf: pelican-restore --verify | --restore'
+[[ $(tr -d '\0' </proc/device-tree/model) == 'WD My Cloud Home Duo' ]] || die 'Unerwartetes Gerätemodell.'
+[[ $(findmnt -nro FSTYPE -T /) == tmpfs ]] || die 'Bitte das USB-Rettungssystem starten.'
+devices=()
+for entry in /sys/class/block/*; do
+    [[ -f $entry/partition && $(readlink -f "$entry") == */usb[0-9]*/* ]] || continue
+    part=/dev/${entry##*/}
+    if [[ $(lsblk -dnro PARTLABEL "$part") == PelicanBackup && $(blkid -p -s TYPE -o value "$part") == crypto_LUKS ]]; then
+        devices+=("$part")
+    fi
+done
+[[ ${#devices[@]} == 1 ]] || die 'Genau einen PelicanNAS-Rettungsstick anschließen.'
+target=/dev/mmcblk0
+expected=3909091328
+[[ $(blockdev --getsize64 "$target") == "$expected" ]] || die 'Die eMMC-Größe passt nicht zur Duo.'
+umask 077
+work=$(mktemp -d /run/pelican-restore.XXXXXX)
+name=pelican-recovery-${work##*.}
+cleanup() {
+    if mountpoint -q "$work"; then umount "$work"; fi
+    if [[ -e /dev/mapper/$name ]]; then cryptsetup close "$name"; fi
+    if [[ ${writing:-0} == 1 ]]; then blockdev --setro "$target"; fi
+    rmdir "$work"
+}
+trap cleanup EXIT
+cryptsetup open --type luks2 --readonly "${devices[0]}" "$name"
+mount -t ext4 -o ro,noload,nosuid,nodev,noexec "/dev/mapper/$name" "$work"
+read -r digest size < "$work/emmc.manifest"
+[[ $digest =~ ^[0-9a-f]{64}$ && $size == "$expected" ]] || die 'Ungültiges Manifest.'
+image=$work/emmc.img.gz
+echo 'eMMC-Abbild wird vollständig geprüft.'
+[[ $(gzip -dc -- "$image" | sha256sum | cut -d' ' -f1) == "$digest" ]] || die 'Prüfsumme falsch.'
+[[ $(gzip -dc -- "$image" | wc -c) == "$size" ]] || die 'Unpassende Abbildgröße.'
+echo 'Abbild und Länge verifiziert.'
+if [[ $action == --restore ]]; then
+    [[ -z $(lsblk -nr -o MOUNTPOINTS "$target" | tr -d '[:space:]') ]] || die 'eMMC ist in Verwendung.'
+    for node in /sys/class/block/mmcblk0{,p*}; do
+        [[ -z $(ls -A "$node/holders") ]] || die 'eMMC wird verwendet.'
+    done
+    read -r -p "Alle Daten auf $target ersetzen. Zur Bestätigung $target eingeben: " answer </dev/tty
+    [[ $answer == "$target" ]] || die 'Abgebrochen.'
+    writing=1
+    blockdev --setrw "$target"
+    gzip -dc -- "$image" | dd of="$target" bs=4M iflag=fullblock conv=fsync status=progress
+    blockdev --flushbufs "$target"
+    [[ $(sha256sum "$target" | cut -d' ' -f1) == "$digest" ]] || die 'Rückleseprüfung fehlgeschlagen.'
+    echo 'eMMC wiederhergestellt und geprüft. Anschließend ohne gedrückte Reset-Taste neu starten.'
+fi

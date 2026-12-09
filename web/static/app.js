@@ -129,7 +129,7 @@ function renderSmartDetails(field, report, sleeping) {
   const standby = sleeping ? 'Platte im Standby. ' : '';
   note.textContent = standby + (attributes.length
     ? `Messung vom ${date(report.checked)}. Auffällige Werte stehen zuerst.`
-    : 'Noch keine SMART-Attribute gespeichert. Wähle bei aktiver Platte „SMART prüfen“.');
+    : 'Noch keine SMART-Attribute gespeichert. Wähle „SMART prüfen“.');
 
   const list = field('smart-attributes');
   const sample = JSON.stringify(attributes);
@@ -153,8 +153,7 @@ function renderDisk(card, disk) {
   usage(card.querySelector('meter'), field('space'), disk.space?.total, disk.space?.available);
   const smart = disk.smart;
   if (smart) {
-    field('health').textContent = smart.query === 'standby' ? 'Platte im Standby' :
-      (smart.passed === true ? 'Bestanden' : smart.passed === false ? 'Fehler gemeldet' : 'Messung fehlgeschlagen');
+    field('health').textContent = smart.passed ? 'Bestanden' : 'Fehler gemeldet';
     field('temp').textContent = smart.temp == null ? '–' : `${number.format(smart.temp)} °C`;
     field('pending').textContent = displayNumber(smart.pending);
     field('uncorrectable').textContent = displayNumber(smart.uncorrectable);
@@ -383,7 +382,6 @@ el('power-form').addEventListener('submit', (event) => {
   }
   updatePower(settings);
 });
-el('health').addEventListener('click', () => action(el('health'), '/api/health/refresh', {}, 'SMART-Abfrage abgeschlossen.'));
 el('run').addEventListener('click', () => action(el('run'), '/api/replication/run', {}, 'Replikation gestartet.'));
 el('schedule').addEventListener('input', () => { formDirty = true; });
 el('schedule').addEventListener('submit', (event) => {

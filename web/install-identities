@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+if ! /usr/bin/python3 -c 'from cryptography import x509; assert hasattr(x509.Certificate, "verify_directly_issued_by")' 2>/dev/null; then
+    apt-get install -y --no-install-recommends python3-cryptography
+fi
+install -m 0755 pelican-ssh-bestaetigen /usr/local/sbin/
+install -m 0644 pelican-cert-rollback.{service,path} /etc/systemd/system/
+target=/etc/ssh/sshd_config.d/05-pelican-authinfo.conf
+if [[ ! -e $target ]]; then
+    printf '%s\n' 'ExposeAuthInfo yes' > "$target"
+    if ! /usr/sbin/sshd -t; then
+        rm -- "$target"
+        exit 1
+    fi
+fi
+/usr/sbin/sshd -t
+/usr/sbin/sshd -T | awk '$1=="exposeauthinfo" && $2=="yes" {found=1} END{exit !found}'
+systemctl reload ssh.service
+systemctl daemon-reload
+systemctl enable --now pelican-cert-rollback.path

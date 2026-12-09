@@ -132,18 +132,24 @@ def _write_history(entries):
     atomic_write(HISTORY, json.dumps(entries, ensure_ascii=False), 0o600)
 
 
-def _smart_report(role):
+def _smart_report(role, *, wake=False):
     path = disk_path(role)
     if path is None:
         return {"query": "missing", "checked": now()}
+    args = ("smartctl", "-j", "-d", "ata")
     try:
-        result = command("smartctl", "-j", "-d", "ata", "-n", "standby,3,5", "-H", "-A", str(path),
+        result = command(*args, "-n", "standby,3,5", "-H", "-A", str(path),
                          check=False, timeout=8)
+        if result.returncode == 3:
+            if not wake:
+                return {"query": "standby", "checked": now()}
+            # Bypass the page cache so the disk sees a read even if the sector is cached.
+            command("dd", f"if={path}", "of=/dev/null", "iflag=direct", "bs=4096", "count=1",
+                    "status=none", check=False, timeout=20)
+            result = command(*args, "-H", "-A", str(path), check=False, timeout=8)
         report = json.loads(result.stdout)
-    except (OSError, ValueError, subprocess.TimeoutExpired):
+    except (OSError, ValueError, subprocess.SubprocessError):
         return {"query": "error", "checked": now()}
-    if result.returncode == 3:
-        return {"query": "standby", "checked": now()}
     attributes = {
         entry["id"]: entry for entry in report.get("ata_smart_attributes", {}).get("table", [])
         if type(entry.get("id")) is int
@@ -158,21 +164,37 @@ def _smart_report(role):
             "pending": raw(197), "uncorrectable": raw(198), "attributes": list(attributes.values())}
 
 
-def record_smart():
-    samples = {role: _smart_report(role) for role in DISKS}
-    samples["emmc"] = {"checked": now(), "free": emmc()}
+def record_smart(source="periodic", roles=DISKS):
+    samples = {role: _smart_report(role, wake=source != "periodic") for role in roles}
     with HISTORY_LOCK.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         entries = history()
+        if source in ("periodic", "manual"):
+            entries["emmc"] = (entries["emmc"] + [{"checked": now(), "free": emmc()}])[-HISTORY_LIMIT:]
         for role, sample in samples.items():
             attributes = sample.pop("attributes", [])
+            sample["source"] = source
             if attributes:
-                details = entries["smartDetails"].get(role) or {}
-                if sample["checked"] >= details.get("checked", ""):
+                previous = (entries["smartDetails"].get(role) or {}).get("checked")
+                if not previous or datetime.fromisoformat(sample["checked"]) >= datetime.fromisoformat(previous):
                     entries["smartDetails"][role] = {"checked": sample["checked"], "attributes": attributes}
-            entries[role] = (entries[role] + [sample])[-HISTORY_LIMIT:]
+            if sample["query"] != "ok":
+                continue
+            entries[role].append(sample)
+            entries[role].sort(key=lambda entry: datetime.fromisoformat(entry["checked"]))
+            entries[role] = entries[role][-HISTORY_LIMIT:]
         _write_history(entries)
-    return {role: samples[role] for role in DISKS}
+    return samples
+
+
+def record_job_smart(source, roles):
+    try:
+        for role, sample in record_smart(source, roles).items():
+            if sample["query"] != "ok":
+                print(f"SMART-Messung für {DISKS[role]['name']} fehlgeschlagen: {sample['query']}",
+                      file=sys.stderr)
+    except (OSError, ValueError) as exc:
+        print(f"SMART-Verlauf konnte nicht aktualisiert werden: {exc}", file=sys.stderr)
 
 
 def _read_scrub(mount):
@@ -442,7 +464,7 @@ def change(fields):
     if action == "scrub":
         return start_scrub(fields.get("target"))
     if action == "record":
-        record_smart()
+        record_smart("manual")
         return status()
     raise ValueError("Unbekannte Speicherzustandsaktion.")
 
@@ -469,6 +491,7 @@ def scrub_role(role):
     try:
         if not mount_state(role):
             raise ValueError(f"{DISKS[role]['name']} ist nicht als Btrfs eingehängt.")
+        record_job_smart("scrub", (role,))
         try:
             command("btrfs", "scrub", "start", "-B", "-r", DISKS[role]["mount"], timeout=7 * 24 * 3600)
         except (OSError, subprocess.SubprocessError):
@@ -484,6 +507,9 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv == ["--record-smart"]:
         record_smart()
+    elif argv == ["--record-smart", "replication"]:
+        if all(mount_state(role) for role in DISKS):
+            record_job_smart("replication", DISKS)
     elif argv == ["--scrub-all"]:
         scrub_all()
     elif len(argv) == 2 and argv[0] == "--scrub-role":
@@ -495,7 +521,7 @@ def main(argv=None):
         except (usb_operations.Ejecting, usb_operations.Interrupted) as exc:
             raise SystemExit(str(exc)) from None
     else:
-        raise SystemExit("Aufruf: --record-smart | --scrub-all")
+        raise SystemExit("Aufruf: --record-smart [replication] | --scrub-all")
 
 
 if __name__ == "__main__":

@@ -26,6 +26,7 @@ MAX_DELAY_MS = 2**31 - 1
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 FORMAT_FILESYSTEMS = {"btrfs", "ext4"}
 COMPATIBLE_FILESYSTEMS = {
+    "vfat": ("vfat", re.compile(r"[0-9a-f]{4}-[0-9a-f]{4}")),
     "exfat": ("exfat", re.compile(r"[0-9a-f]{4}-[0-9a-f]{4}")),
     "ntfs": ("ntfs3", re.compile(r"[0-9a-f]{16}")),
 }
@@ -388,11 +389,7 @@ def open_luks(path, identifier, value):
     return mapper
 
 
-def partition(request):
-    _, disk = device(request, whole=True)
-    confirmation(request, disk)
-    if int(disk["size"]) < 128 * 1024**2:
-        raise ValueError("Der Datenträger braucht mindestens 128 MiB.")
+def require_unused_disk(disk):
     # Only ordinary partitions may be replaced. Mappers and mounted volumes block the operation.
     for part in disk.get("children", []):
         if part["type"] != "part":
@@ -402,6 +399,14 @@ def partition(request):
         (Path("/sys/class/block") / Path(disk["path"]).name / "holders").iterdir()
     ):
         raise Conflict("Der Datenträger wird noch verwendet.")
+
+
+def partition(request):
+    _, disk = device(request, whole=True)
+    confirmation(request, disk)
+    if int(disk["size"]) < 128 * 1024**2:
+        raise ValueError("Der Datenträger braucht mindestens 128 MiB.")
+    require_unused_disk(disk)
     device(request, whole=True)
     command("sfdisk", "--lock=yes", "--wipe=always", "--wipe-partitions=always", disk["path"],
             input=b"label: gpt\n\ntype=0FC63DAF-8483-4772-8E79-3D69D8477DE4\n", timeout=25)
@@ -473,7 +478,7 @@ def attach(request, *, file_gid, expected=None):
     path = part["path"]
     outer_fs = probe(path, "TYPE")
     if outer_fs != "crypto_LUKS" and outer_fs not in MOUNT_FILESYSTEMS:
-        raise ValueError("Unterstützt werden Btrfs, ext4, exFAT und NTFS, optional in einem LUKS-Container.")
+        raise ValueError("Unterstützt werden Btrfs, ext4, FAT (VFAT), exFAT und NTFS, optional in einem LUKS-Container.")
     identity = probe(path, "UUID").lower()
     if not valid_uuid(outer_fs, identity):
         raise ValueError("Zum Einbinden wird ein Dateisystem oder LUKS-Container mit UUID benötigt.")
@@ -515,7 +520,7 @@ def attach(request, *, file_gid, expected=None):
         else:
             fs, fs_uuid = outer_fs, identity
         if fs not in MOUNT_FILESYSTEMS or not valid_uuid(fs, fs_uuid):
-            raise ValueError("Unterstützt werden Btrfs, ext4, exFAT und NTFS mit einer gültigen UUID.")
+            raise ValueError("Unterstützt werden Btrfs, ext4, FAT (VFAT), exFAT und NTFS mit einer gültigen UUID.")
         if fs == "btrfs":
             report = output("btrfs", "inspect-internal", "dump-super", path)
             if not re.search(r"^num_devices\s+1\s*$", report, re.MULTILINE):
@@ -532,7 +537,8 @@ def attach(request, *, file_gid, expected=None):
         driver = fs
         if compatible:
             driver = COMPATIBLE_FILESYSTEMS[fs][0]
-            options += f",iocharset=utf8,uid=0,gid={file_gid},dmask=0007,fmask=0117"
+            options += ",utf8" if fs == "vfat" else ",iocharset=utf8"
+            options += f",uid=0,gid={file_gid},dmask=0007,fmask=0117"
             if fs == "ntfs":
                 options += ",windows_names"
         if not write_requested and fs in ("btrfs", "ext4"):

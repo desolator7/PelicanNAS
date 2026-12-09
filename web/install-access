@@ -13,6 +13,9 @@ fi
 if ! /usr/bin/python3 -c 'from argon2 import PasswordHasher, Type; from paho.mqtt.client import CallbackAPIVersion' 2>/dev/null; then
     apt-get install -y --no-install-recommends python3-argon2 python3-paho-mqtt
 fi
+if ! command -v mcopy >/dev/null || ! command -v mkfs.fat >/dev/null; then
+    apt-get install -y --no-install-recommends dosfstools mtools
+fi
 install -d -m 0755 /usr/local/lib/pelican-web/static
 install -d -m 0700 /etc/pelicannas/access
 if [[ ! -e /etc/pelicannas/access/smb.conf.previous ]]; then
@@ -23,10 +26,12 @@ install -m 0644 static/* /usr/local/lib/pelican-web/static/
 install -m 0644 99-pelican-usb-{power,automount}.rules /etc/udev/rules.d/
 install -m 0644 pelican-access.{service,timer} pelican-sftp.service pelican-web-control@.service /etc/systemd/system/
 install -m 0644 pelican-transfer.service pelican-transfer-schedule.{service,timer} /etc/systemd/system/
+install -m 0644 pelican-recovery.socket pelican-recovery@.service /etc/systemd/system/
 install -m 0644 pelican-usb-automount.{service,timer} /etc/systemd/system/
 install -m 0644 pelican-usb-eject{,-led}.service pelican-usb-scrub@.service /etc/systemd/system/
 install -m 0644 pelican-file-manager.socket pelican-file-manager@.service pelican-web.service /etc/systemd/system/
 install -m 0644 pelican-lan-emergency.service /etc/systemd/system/
+./install-identities
 ./install-mqtt-security
 systemctl daemon-reload
 udevadm control --reload
@@ -34,5 +39,5 @@ systemctl enable pelican-access.timer
 systemctl restart pelican-access.service pelican-web.service
 systemctl enable --now pelican-lan-emergency.service
 systemctl start pelican-access.timer
-systemctl enable --now pelican-usb-automount.timer
+systemctl enable --now pelican-recovery.socket pelican-usb-automount.timer
 systemctl enable --now pelican-transfer-schedule.timer

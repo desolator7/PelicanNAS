@@ -27,7 +27,6 @@ from nas_common import Conflict, atomic_write, locked
 TIMER = "pelican-replication.timer"
 REPLICATION = "pelican-replication.service"
 TIMER_OVERRIDE = Path("/etc/systemd/system/pelican-replication.timer.d/50-web.conf")
-HEALTH_CACHE = Path("/run/pelican-web-health.json")
 TIME = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
 BERLIN = ZoneInfo("Europe/Berlin")
 
@@ -75,9 +74,9 @@ def sensors():
     return values
 
 
-def disk_info(cache):
+def disk_info():
     disks = []
-    details = storage_health.history()["smartDetails"]
+    history = storage_health.history()
     for role, disk in storage_health.DISKS.items():
         path = storage_health.disk_path(role)
         mount = disk["mount"]
@@ -91,9 +90,10 @@ def disk_info(cache):
             except subprocess.TimeoutExpired:
                 pass
         mounted = command("findmnt", "--mountpoint", mount, "-nro", "FSTYPE", check=False).stdout.strip() == "btrfs"
+        smart = next((sample for sample in reversed(history[role]) if sample.get("query") == "ok"), None)
         disks.append({"role": role, "name": disk["name"], "mode": mode, "mounted": mounted,
                       "mount": mount, "space": capacity(mount) if mounted else None,
-                      "smart": cache.get(role), "smartDetails": details.get(role)})
+                      "smart": smart, "smartDetails": history["smartDetails"].get(role)})
     return disks
 
 
@@ -133,7 +133,6 @@ def status():
     history = command("journalctl", "-u", REPLICATION, "--no-pager", "--reverse", "-o", "cat", "-n", "8",
                       "--grep=^Wiederherstellungspunkt", check=False).stdout.splitlines()
     generations = [line.rsplit("/", 1)[-1] for line in history if line.startswith("Wiederherstellungspunkt")]
-    cache = json.loads(read(HEALTH_CACHE, "{}"))
     uptime = read("/proc/uptime", "0").split()[0]
     os_label = next((line.split("=", 1)[1].strip('"') for line in read("/etc/os-release").splitlines()
                      if line.startswith("PRETTY_NAME=")), "Debian")
@@ -142,20 +141,9 @@ def status():
     return {"hostname": socket.gethostname(), "model": read("/proc/device-tree/model").rstrip("\0"),
             "os": os_label, "kernel": os.uname().release, "arch": os.uname().machine,
             "uptime": int(float(uptime)), "system_space": capacity("/"), "memory": memory,
-            "sensors": sensors(), "disks": disk_info(cache), "driveCounts": drive_counts(), "checked": iso_now(),
+            "sensors": sensors(), "disks": disk_info(), "driveCounts": drive_counts(), "checked": iso_now(),
             "replication": {**schedule(), "state": state.get("ActiveState"), "result": state.get("Result"),
                             "generations": generations}}
-
-
-def refresh_health():
-    cache = json.loads(read(HEALTH_CACHE, "{}"))
-    for role, sample in storage_health.record_smart().items():
-        if sample["query"] == "ok":
-            cache[role] = sample
-        else:
-            cache[role] = {**cache.get(role, {}), "query": sample["query"]}
-    atomic_write(HEALTH_CACHE, json.dumps(cache))
-    return cache
 
 
 def system_events(category):
@@ -230,14 +218,14 @@ def configure_clock(value, enabled):
 
 def main():
     try:
-        request = json.loads(sys.stdin.buffer.readline(16385))
+        request = json.loads(sys.stdin.buffer.readline(131073))
         if not isinstance(request, dict):
             raise ValueError("Ungültige Anfrage.")
         operation = request.get("operation")
         if operation == "status":
             result = status()
         elif operation == "health":
-            result = refresh_health()
+            result = storage_health.record_smart("manual")
         elif operation == "schedule":
             result = configure_clock(request.get("time"), request.get("enabled"))
         elif operation == "power_status":
@@ -251,6 +239,14 @@ def main():
         elif operation == "replicate":
             command("systemctl", "start", "--no-block", REPLICATION)
             result = {"queued": True}
+        elif operation in ("identity_status", "identity_download", "identity_change"):
+            import identities
+            if operation == "identity_status":
+                result = identities.status()
+            elif operation == "identity_download":
+                result = identities.public_file(request.get("which"))
+            else:
+                result = identities.change(request["fields"], request.get("served"))
         elif operation == "web_password_store":
             from web_credentials import replace
             result = replace(request.get("expected"), request.get("encoded"))
@@ -265,6 +261,8 @@ def main():
         elif operation == "access_update":
             with locked():
                 fields = request["fields"]
+                if fields.get("section") == "ssh-keys":
+                    raise ValueError("Bitte die SSH-Schlüsselverwaltung verwenden.")
                 result = access.change(fields)
                 import security_audit
                 labels = {"user": "Dateikonto", "share": "Freigabe", "services": "Protokolle",
@@ -291,8 +289,7 @@ def main():
                 with usb_operations.operation(), locked():
                     result = storage_health.start_usb_scrub(fields.get("volume"))
             elif action == "record":
-                refresh_health()
-                result = storage_health.status()
+                result = storage_health.change(fields)
             else:
                 raise ValueError("Unbekannte Aktion für den Speicherzustand.")
         elif operation in ("lan_ipv4_status", "lan_ipv4_update"):
@@ -319,6 +316,10 @@ def main():
                 import security_audit
                 security_audit.record("access_changed", "Quellnetze")
                 result = sessions.status()
+        elif operation in ("recovery_status", "recovery_update"):
+            import recovery
+
+            result = recovery.status() if operation == "recovery_status" else recovery.submit(request["fields"])
         elif operation == "usb_status":
             result = usb.status(access.config()["shares"])
         elif operation == "transfer_status":

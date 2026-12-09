@@ -1,0 +1,9 @@
+[Unit]
+Description=Unbestätigten PelicanNAS-Zertifikatswechsel zurücksetzen
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 /usr/local/lib/pelican-web/certificates.py
+Restart=on-failure
+RestartSec=2s
+UMask=0077

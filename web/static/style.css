@@ -486,3 +486,9 @@ footer { margin-top: var(--space-xl); padding-top: var(--space-sm); border-top: 
 #mqtt-settings > label:not(.switch) { display: grid; gap: var(--space-xs); }
 #mqtt-settings > [hidden] { display: none; }
 #mqtt-settings textarea { max-width: 100%; }
+
+.identity-meta { display: grid; gap: .15rem; margin: var(--space-sm) 0; }
+.identity-meta dt { font-size: var(--text-sm); color: var(--color-muted); }
+.identity-meta dd { margin: 0 0 .45rem; overflow-wrap: anywhere; }
+#ssh-host-meta, #ssh-command { overflow-wrap: anywhere; }
+#cert-candidate, #cert-trial, #ssh-pending { margin-top: var(--space-md); }

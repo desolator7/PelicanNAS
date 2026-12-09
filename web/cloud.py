@@ -10,8 +10,8 @@ import json
 import os
 import re
 import secrets
-import shutil
 import subprocess
+import tempfile
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -25,10 +25,14 @@ from nas_common import Conflict, atomic_write, load, save
 
 DIRECTORY = Path("/etc/pelicannas/cloud")
 PENDING = Path("/run/pelican-cloud/oauth")
+ICLOUD_PENDING = PENDING.with_name("icloud")
+ICLOUD_LOGIN_SECONDS = 600
 CALLBACK = "/cloud/oauth/callback"
 IDENTITY = re.compile(r"cloud-[0-9a-f]{24}")
 MICROSOFT_GUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 COPY_TRANSFERS = 2
+DEBIAN_RCLONE = "/usr/bin/rclone"
+ICLOUD_RCLONE = "/opt/rclone/1.76.0/rclone"
 PROVIDERS = {
     "drive": ("https://accounts.google.com/o/oauth2/v2/auth",
               "https://oauth2.googleapis.com/token", "https://www.googleapis.com/auth/drive"),
@@ -36,7 +40,8 @@ PROVIDERS = {
                  "https://login.microsoftonline.com/{authority}/oauth2/v2.0/token",
                  "https://graph.microsoft.com/Files.ReadWrite offline_access"),
 }
-LABELS = {"drive": "Google Drive", "onedrive": "OneDrive", "nextcloud": "Nextcloud"}
+LABELS = {"drive": "Google Drive", "onedrive": "OneDrive", "nextcloud": "Nextcloud",
+          "iclouddrive": "iCloud Drive (experimentell)"}
 
 
 def is_cloud(value):
@@ -105,7 +110,8 @@ def status(fields=None):
         after = fields.get("after", "")
         page = sorted(folder for folder in folders if folder > after)[:51]
         return {"folders": page[:50], "next": page[49] if len(page) == 51 else None}
-    return {"available": bool(shutil.which("rclone")), "connections": [
+    return {"available": os.access(DEBIAN_RCLONE, os.X_OK),
+            "icloudAvailable": os.access(ICLOUD_RCLONE, os.X_OK), "connections": [
         {key: connection[key] for key in ("id", "label", "provider", "root", "readOnly", "microsoftAuthority")
          if key in connection}
         for connection in registry().values()
@@ -150,9 +156,11 @@ def config_lock(path):
         yield
 
 
-def arguments(path, operation, *args):
-    binary = shutil.which("rclone")
-    if not binary:
+def arguments(path, operation, *args, provider=None):
+    binary = ICLOUD_RCLONE if provider == "iclouddrive" else DEBIAN_RCLONE
+    if not os.access(binary, os.X_OK):
+        if provider == "iclouddrive":
+            raise Conflict("Das experimentelle Rclone für iCloud Drive fehlt auf dem NAS.")
         raise Conflict("Rclone fehlt auf dem NAS.")
     return (binary, "--config", str(path), "--log-level", "ERROR", "--contimeout", "8s",
             "--timeout", "25s", "--retries", "1", "--low-level-retries", "2",
@@ -182,7 +190,8 @@ class Remote:
     def run(self, operation, *args, missing=False, timeout=50, input_bytes=None):
         with config_lock(self.config):
             try:
-                result = subprocess.run(arguments(self.config, operation, *args), input=input_bytes,
+                result = subprocess.run(arguments(self.config, operation, *args,
+                                                  provider=self.connection["provider"]), input=input_bytes,
                                         capture_output=True, timeout=timeout, env=rclone_environment())
             except subprocess.TimeoutExpired:
                 raise Conflict("Die Cloud-Verbindung hat nicht rechtzeitig geantwortet.") from None
@@ -197,7 +206,8 @@ class Remote:
     @contextmanager
     def stream(self, operation, *args, upload=False):
         with config_lock(self.config):
-            with subprocess.Popen(arguments(self.config, operation, *args), env=rclone_environment(),
+            with subprocess.Popen(arguments(self.config, operation, *args,
+                                                  provider=self.connection["provider"]), env=rclone_environment(),
                                   stdin=subprocess.PIPE if upload else subprocess.DEVNULL,
                                   stdout=subprocess.DEVNULL if upload else subprocess.PIPE,
                                   stderr=subprocess.DEVNULL) as process:
@@ -217,7 +227,7 @@ class Remote:
                          "--stats", "2s", "--stats-log-level", "NOTICE", "--create-empty-src-dirs",
                          "--transfers", str(COPY_TRANSFERS), "--checkers", "2",
                          "--multi-thread-streams", "0", "--no-unicode-normalization",
-                         "--", self.spec(parts), destination)
+                         "--", self.spec(parts), destination, provider=self.connection["provider"])
         with config_lock(self.config), subprocess.Popen(
             args, env=rclone_environment(), pass_fds=(target_fd,), stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="replace"
@@ -525,10 +535,141 @@ def finish_oauth(fields, session, origin):
     return install_connection(connection, settings, identity)
 
 
+def icloud_config_step(pending, answer=None):
+    settings = pending["settings"]
+    with tempfile.TemporaryDirectory(dir=ICLOUD_PENDING) as directory:
+        path = Path(directory) / "login.conf"
+        write_config(path, settings)
+        options = ("--non-interactive",)
+        environment = rclone_environment()
+        if answer is not None:
+            options = ("--continue", "--state", pending["state"])
+            # Rclone reads the flag from the environment, keeping the code out of argv.
+            environment["RCLONE_RESULT"] = answer
+        try:
+            result = subprocess.run(
+                arguments(path, "config", "update", "pelican", *options, provider="iclouddrive"),
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=40, env=environment,
+            )
+        except subprocess.TimeoutExpired:
+            raise Conflict("Apple hat nicht rechtzeitig geantwortet. Versuche es erneut.") from None
+        if result.returncode:
+            if answer is None:
+                raise Conflict("Die Apple-Anmeldung ist fehlgeschlagen. Prüfe Apple-Account und Passwort.")
+            raise Conflict("Apple konnte die Bestätigung nicht abschließen. Prüfe den Code oder starte die Anmeldung neu.")
+        try:
+            response = json.loads(result.stdout)
+            updated = read_config(path)
+        except (ValueError, KeyError, configparser.Error):
+            raise Conflict("Rclone hat eine ungültige iCloud-Antwort geliefert.") from None
+
+    state = response.get("State")
+    option = response.get("Option") or {}
+    question = option.get("Name")
+    phones = []
+    if not state and not response.get("Error") and updated.get("trust_token"):
+        challenge = "verify"
+        updated.pop("_auth_session", None)
+    elif state == "2fa_do" and question == "config_2fa":
+        challenge = "device"
+    elif state == "2fa_sms_select" and question == "config_2fa_phone":
+        challenge = "phone"
+        phones = [{"value": choice["Value"], "label": choice["Help"]}
+                  for choice in option.get("Examples", ())
+                  if re.fullmatch(r"[0-9]+_(?:sms|voice)", choice.get("Value", ""))]
+        if not phones:
+            raise Conflict("Apple bietet keine unterstützte Telefonnummer zur Bestätigung an.")
+    elif (isinstance(state, str) and re.fullmatch(r"2fa_sms_[0-9]+_(?:sms|voice)", state)
+          and question == "config_2fa_sms"):
+        challenge = "sms"
+    else:
+        raise Conflict("Rclone konnte die Apple-Anmeldung nicht abschließen.")
+    pending.update(settings=updated, state=state, challenge=challenge, phones=phones)
+
+
+def begin_icloud(fields, connection, session, origin):
+    if not os.access(ICLOUD_RCLONE, os.X_OK):
+        raise Conflict("Das experimentelle Rclone für iCloud Drive fehlt auf dem NAS.")
+    apple_id = text(fields.get("appleId"), "Der Apple-Account", 256).strip()
+    if not apple_id:
+        raise ValueError("Gib deinen Apple-Account ein.")
+    account = hashlib.sha256(apple_id.casefold().encode()).hexdigest()
+    old = registry().get(connection["id"])
+    if old and old["account"] != account:
+        raise Conflict("Melde den bisherigen Apple-Account erneut an oder lege eine neue Verbindung an.")
+    password = text(fields.get("applePassword"), "Das Apple-Passwort", 1024)
+    result = subprocess.run(
+        [ICLOUD_RCLONE, "obscure", "-"], input=password.encode(), capture_output=True,
+        timeout=5, env=rclone_environment(),
+    )
+    if result.returncode or not result.stdout.strip():
+        raise Conflict("Rclone konnte das Apple-Passwort nicht verarbeiten.")
+    ICLOUD_PENDING.mkdir(mode=0o700, parents=True, exist_ok=True)
+    now = time.time()
+    for entry in ICLOUD_PENDING.glob("*.json"):
+        if now - entry.stat().st_mtime > ICLOUD_LOGIN_SECONDS:
+            entry.unlink(missing_ok=True)
+    state = secrets.token_urlsafe(32)
+    pending = {"session": session, "origin": origin, "expires": now + ICLOUD_LOGIN_SECONDS,
+               "connection": connection, "account": account, "reconnect": bool(old),
+               "settings": {"type": "iclouddrive", "service": "drive", "apple_id": apple_id,
+                            "password": result.stdout.decode().strip()}}
+    icloud_config_step(pending)
+    save(ICLOUD_PENDING / (state + ".json"), pending)
+    return icloud_challenge(state, pending)
+
+
+def icloud_challenge(state, pending):
+    return {"icloud": {"id": state, "step": pending["challenge"], "phones": pending["phones"]}}
+
+
+def continue_icloud(fields, session, origin):
+    state = fields.get("login")
+    if not isinstance(state, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", state):
+        raise ValueError("Ungültige iCloud-Anmeldung.")
+    path = ICLOUD_PENDING / (state + ".json")
+    pending = load(path, None)
+    if pending and pending["expires"] < time.time():
+        path.unlink(missing_ok=True)
+        pending = None
+    if not pending or not hmac.compare_digest(session, pending["session"]) or origin != pending["origin"]:
+        if fields["action"] == "icloud-cancel":
+            return {"ok": True}
+        raise Conflict("Die iCloud-Anmeldung ist abgelaufen. Schließe den Dialog und starte sie erneut.")
+    if fields["action"] == "icloud-cancel":
+        path.unlink()
+        return {"ok": True}
+
+    challenge = pending["challenge"]
+    if challenge == "verify":
+        connection = pending["connection"]
+        if pending["reconnect"]:
+            from transfer_jobs import busy
+
+            connection = registered(connection["id"])
+            if busy(connection["id"], queued=True):
+                raise Conflict("Für diesen Speicher steht noch ein Transfer an. Versuche es danach erneut.")
+        result = install_connection(connection, pending["settings"], pending["account"])
+        path.unlink()
+        return result
+
+    answer = text(fields.get("answer"), "Die Apple-Bestätigung", 32).strip()
+    if challenge == "phone":
+        if answer not in {phone["value"] for phone in pending["phones"]}:
+            raise ValueError("Wähle eine der von Apple angebotenen Telefonnummern.")
+    elif not (re.fullmatch(r"[0-9]{6}", answer) or (challenge == "device" and answer == "sms")):
+        raise ValueError("Gib den sechsstelligen Bestätigungscode ein.")
+    icloud_config_step(pending, answer)
+    save(path, pending)
+    return icloud_challenge(state, pending)
+
+
 def change(fields, session, origin):
     action = fields.get("action")
     if action == "oauth-finish":
         return finish_oauth(fields, session, origin)
+    if action in ("icloud-continue", "icloud-cancel"):
+        return continue_icloud(fields, session, origin)
     identity = fields.get("id")
     old = registered(identity) if identity else None
     if action == "settings" and old:
@@ -564,11 +705,13 @@ def change(fields, session, origin):
     provider = connection["provider"]
     if provider in PROVIDERS:
         return begin_oauth(fields, connection, session, origin)
+    if provider == "iclouddrive":
+        return begin_icloud(fields, connection, session, origin)
     url = https_url(fields.get("url"))
     user = text(fields.get("username"), "Der Nextcloud-Benutzername", 256)
     password = text(fields.get("password"), "Das Nextcloud-App-Passwort", 1024)
-    binary = shutil.which("rclone")
-    if not binary:
+    binary = DEBIAN_RCLONE
+    if not os.access(binary, os.X_OK):
         raise Conflict("Rclone fehlt auf dem NAS.")
     obscured = subprocess.run([binary, "obscure", "-"], input=password.encode(), capture_output=True,
                               check=True, timeout=5, env=rclone_environment()).stdout.decode().strip()

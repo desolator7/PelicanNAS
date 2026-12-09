@@ -1,0 +1,29 @@
+#!/bin/bash
+# Reclaim the previous state directories on p5 after boot and service verification.
+set -euo pipefail
+export LC_ALL=C
+[[ $# == 2 && $1 == --clean-old-copies ]] || { echo 'confirm-state --clean-old-copies STATE-UUID' >&2; exit 2; }
+state_uuid=$2
+[[ $(tr -d '\0' </proc/device-tree/model) == 'WD My Cloud Home Duo' ]]
+[[ $(findmnt -rn -o SOURCE,UUID -M /) == '/dev/mmcblk0p5 09993189-8ac3-40dd-a5ec-bcb6db55d113' ]]
+[[ $(findmnt -rn -o SOURCE,UUID -M /state) == "/dev/mmcblk0p2 $state_uuid" ]]
+[[ $(cat /sys/class/block/mmcblk0p5/size) == 3891200 && $(cat /sys/class/block/mmcblk0p2/size) == 3276800 ]]
+[[ $(readlink /proc/self/ns/mnt) != "$(readlink /proc/1/ns/mnt)" ]] || { echo 'In privatem Mount-Namensraum ausführen.' >&2; exit 1; }
+dirs=(etc/pelicannas var/lib/pelicannas var/lib/pelican-mqtt var/lib/pelican-mqtt-power var/lib/samba var/log)
+if [[ -d /state/var/lib/smartmontools ]]; then dirs+=(var/lib/smartmontools); fi
+hidden=$(mktemp -d /run/pelican-root.XXXXXX)
+trap 'if mountpoint -q "$hidden"; then umount "$hidden"; fi; rmdir "$hidden"' EXIT
+mount --bind / "$hidden"
+for dir in "${dirs[@]}"; do
+    [[ $(findmnt -rn -o UUID -M "/$dir") == "$state_uuid" ]]
+    [[ $(stat -c '%d:%i' "/$dir") == "$(stat -c '%d:%i' "/state/$dir")" ]]
+    [[ -d "$hidden/$dir" && ! -L "$hidden/$dir" ]]
+    [[ $(findmnt -rn -o SOURCE -T "$hidden/$dir") == /dev/mmcblk0p5 ]]
+done
+for dir in "${dirs[@]}"; do
+    find "$hidden/$dir" -mindepth 1 -maxdepth 1 -exec rm -rf --one-file-system -- {} +
+done
+sync -f "$hidden"
+umount "$hidden"
+fstrim -v /
+fstrim -v /state

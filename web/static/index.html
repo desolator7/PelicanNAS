@@ -11,6 +11,7 @@
   <script src="/app.js" defer></script>
   <script src="/access.js" defer></script>
   <script src="/security.js" defer></script>
+  <script src="/identities.js" defer></script>
   <script src="/cloud.js" defer></script>
   <script src="/file-manager.js" defer></script>
   <script src="/transfer.js" defer></script>
@@ -29,9 +30,12 @@
     <symbol id="icon-replication" viewBox="0 0 24 24"><path d="M3 4h10v9H3zM11 16v4h10v-9h-5M9 10l7 7m-4 0h4v-4"/></symbol>
     <symbol id="icon-usb" viewBox="0 0 24 24"><path d="M9 2.5h6v6H9zM7 8.5h10v10l-2.5 3h-5l-2.5-3zM10 16.5h4"/></symbol>
     <symbol id="icon-files" viewBox="0 0 24 24"><path d="M2.5 18V6a1 1 0 0 1 1-1h5l2 2H19v3M3 19l2.5-9h16L19 19z"/></symbol>
+    <symbol id="icon-sync" viewBox="0 0 24 24"><path d="M20 4v5h-5m5 0A8 8 0 0 0 5 7m-1 13v-5h5m-5 0a8 8 0 0 0 15 2"/></symbol>
     <symbol id="icon-cloud" viewBox="0 0 24 24"><path d="M6.5 18.5a4.5 4.5 0 0 1-.7-8.9 6.3 6.3 0 0 1 12-.6 4.8 4.8 0 0 1 .2 9.5z"/></symbol>
+    <symbol id="icon-security" viewBox="0 0 24 24"><path d="M12 2.5 20 6v5c0 4.7-3.1 8.3-8 10.5C7.1 19.3 4 15.7 4 11V6z"/><path d="m8.5 11.5 2.4 2.4 4.7-5"/></symbol>
     <symbol id="icon-access" viewBox="0 0 24 24"><path d="M4 3.5h5l2 2h7v7H4zM11 12.5V16m-6 2v-2h13v2"/><path d="M3 18h4v3H3zM16 18h4v3h-4z"/></symbol>
-    <symbol id="icon-connections" viewBox="0 0 24 24"><path d="M5 3h14v11h-4v3H9v-3H5zM9 6v4m3-4v4m3-4v4m-3 7v4"/></symbol>
+    <symbol id="icon-connections" viewBox="0 0 24 24"><rect x="2" y="3" width="11" height="8" rx="1"/><rect x="11" y="13" width="11" height="8" rx="1"/><path d="M5 11v6h6m8-4V7h-6"/></symbol>
+    <symbol id="icon-network" viewBox="0 0 24 24"><path d="M5 3h14v11h-4v3H9v-3H5zM9 6v4m3-4v4m3-4v4m-3 7v4"/></symbol>
     <symbol id="icon-file" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5zM14 3v6h5M8.5 13h7m-7 4h5"/></symbol>
     <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6"/><path d="m14.5 14.5 6 6"/></symbol>
     <symbol id="icon-add" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
@@ -57,8 +61,8 @@
         <p>System</p>
         <a href="#overview"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-overview"></use></svg>Übersicht</a>
         <a href="#power"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-power"></use></svg>Energie</a>
-        <a href="#network"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-connections"></use></svg>Netzwerk</a>
-        <a href="#security"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-access"></use></svg>Sicherheit</a>
+        <a href="#network"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-network"></use></svg>Netzwerk</a>
+        <a href="#security"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-security"></use></svg>Sicherheit</a>
       </div>
       <div class="nav-group">
         <p>Datenträger</p>
@@ -69,6 +73,7 @@
       <div class="nav-group">
         <p>Dateizugriff</p>
         <a href="#files"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-files"></use></svg>Dateimanager</a>
+        <a href="#transfer"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-sync"></use></svg>Dateitransfer</a>
         <a href="#cloud"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-cloud"></use></svg>Cloud</a>
         <a href="#access"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-access"></use></svg>Freigaben</a>
       </div>
@@ -266,6 +271,73 @@
             </details>
           </article>
         </div>
+        <div class="two-column-grid security-grid">
+          <article class="card" aria-labelledby="certificates-title">
+            <h2 id="certificates-title" data-view-anchor>Zertifikate</h2>
+            <p id="cert-summary" role="status">HTTPS-Zertifikat wird geladen …</p>
+            <dl id="cert-meta" class="identity-meta"></dl>
+            <a href="/api/security/identities/active" download>Öffentliches Zertifikat herunterladen</a>
+            <details><summary>HTTPS-Zertifikat verwalten</summary>
+              <form id="cert-form" class="stack-form">
+                <label>Aktion<select name="action">
+                  <option value="renew">Selbstsigniertes Zertifikat erneuern</option>
+                  <option value="import">Zertifikat und Schlüssel importieren</option>
+                  <option value="csr">Signaturantrag erstellen</option>
+                  <option value="signed">Signierte Antwort übernehmen</option>
+                </select></label>
+                <label id="cert-host-label">Verwaltungsname oder IP-Adresse<input name="host" required></label>
+                <label id="cert-names-label">DNS-Namen und IP-Adressen (ein Eintrag je Zeile)<textarea name="names" rows="3"></textarea></label>
+                <label id="cert-chain-label" hidden>Zertifikatskette (PEM, Serverzertifikat zuerst)<input type="file" name="certificate" accept=".pem,.crt,.cer"></label>
+                <label id="cert-key-label" hidden>Privater Schlüssel (PEM, ohne Passphrase)<input type="file" name="key" accept=".pem,.key"></label>
+                <button>Entwurf vorbereiten</button>
+              </form>
+            </details>
+            <p id="csr-link" hidden><a href="/api/security/identities/csr" download>Aktuellen Signaturantrag herunterladen</a></p>
+            <div id="cert-candidate" hidden>
+              <h3>Zertifikatsentwurf</h3><dl class="identity-meta" id="candidate-meta"></dl>
+              <a href="/api/security/identities/candidate" download>Entwurf herunterladen</a>
+              <p>Prüfe den Fingerabdruck und richte bei Bedarf das Vertrauen auf deinem Gerät ein. Nach dem Wechsel hast du fünf Minuten zur Bestätigung.</p>
+              <button id="cert-activate" type="button">Probeweise aktivieren</button>
+            </div>
+            <div id="cert-trial" hidden>
+              <p id="cert-trial-until"></p>
+              <a id="cert-reconnect" target="_blank" rel="noopener">Verwaltung mit neuem Zertifikat öffnen</a>
+              <div class="inline-form"><button id="cert-confirm" type="button">Wechsel bestätigen</button>
+              <button id="cert-rollback" type="button" class="secondary">Vorherige Fassung aktivieren</button></div>
+            </div>
+            <p id="cert-result" role="status"></p>
+            <details><summary>MQTT-Vertrauen</summary><p id="cert-mqtt-mode"></p><div id="cert-ca-list"></div>
+              <button id="cert-edit-ca" type="button" class="secondary">CA ändern</button>
+            </details>
+          </article>
+          <article class="card" aria-labelledby="ssh-title">
+            <h2 id="ssh-title" data-view-anchor>SSH-Schlüssel</h2>
+            <p id="ssh-host-meta"></p>
+            <a href="/api/security/identities/host" download>Öffentlichen Hostschlüssel herunterladen</a>
+            <details><summary>Administration · Port 22</summary>
+              <ul id="ssh-admin-list" class="manage-list"></ul>
+              <form id="ssh-admin-form" class="stack-form">
+                <label>Bezeichnung<input name="label" maxlength="160" required></label>
+                <label>Öffentlicher OpenSSH-Schlüssel<textarea name="public" maxlength="8192" required></textarea></label>
+                <button>Root-Schlüssel vormerken</button>
+              </form>
+              <div id="ssh-pending" hidden><p id="ssh-order"></p><code id="ssh-command"></code>
+                <p>Öffne eine neue Root-SSH-Verbindung. Für einen Widerruf verwende einen anderen zugelassenen Schlüssel. Ein Rettungsstick hat seine eigene Schlüsselliste.</p>
+                <button id="ssh-cancel" type="button" class="secondary">Auftrag verwerfen</button>
+              </div>
+            </details>
+            <details><summary>SFTP-Dateikonten · Port 2222</summary>
+              <label>Dateikonto <select id="ssh-account"></select></label>
+              <ul id="ssh-user-list" class="manage-list"></ul>
+              <form id="ssh-user-form" class="stack-form">
+                <label>Bezeichnung<input name="label" maxlength="160" required></label>
+                <label>Öffentlicher OpenSSH-Schlüssel<textarea name="public" maxlength="8192" required></textarea></label>
+                <button>SFTP-Schlüssel hinzufügen</button>
+              </form>
+            </details>
+            <p id="ssh-result" role="status"></p>
+          </article>
+        </div>
         <article class="card access-grid section-gap">
           <h2 id="zugriffsrechte" data-view-anchor>Zugriffsrechte</h2>
           <ul id="users-list" class="manage-list"></ul>
@@ -295,7 +367,7 @@
           <div><h1 id="storage-title">Speicherzustand</h1></div>
           <div class="action-with-help">
             <button id="health" class="secondary" type="button" aria-describedby="smart-help">SMART prüfen</button>
-            <span id="smart-help" class="help-hint" data-help="SMART-Prüfung">Liest Gesundheitsdaten aus den Festplatten. Platten im Standby werden dabei übersprungen.</span>
+            <span id="smart-help" class="help-hint" data-help="SMART-Prüfung">Weckt bei Bedarf beide SATA-Platten, liest ihre SMART-Werte aus und speichert sie im Verlauf.</span>
           </div>
         </div>
         <div id="disks" class="two-column-grid"></div>
@@ -462,7 +534,7 @@
               <form class="stack-form">
                 <label>Laufwerk oder Partition <select name="path" required></select></label>
                 <div class="label-line"><label>Aktion</label>
-                  <span class="help-hint" data-control="action" data-help="USB-Aktionen">Btrfs und ext4 verwenden eigene Freigabeordner. Bei exFAT und NTFS umfasst eine Freigabe das gesamte Volume. Auswerfen hängt das Volume aus und schließt bei LUKS den verschlüsselten Container.</span>
+                  <span class="help-hint" data-control="action" data-help="USB-Aktionen">Btrfs und ext4 verwenden eigene Freigabeordner. Bei FAT (VFAT), exFAT und NTFS umfasst eine Freigabe das gesamte Volume. Auswerfen hängt das Volume aus und schließt bei LUKS den verschlüsselten Container.</span>
                 </div>
                 <select name="action" required></select>
                 <label hidden>Dateisystem <select name="filesystem">
@@ -504,13 +576,27 @@
               <button type="submit" class="secondary">Autosuspend speichern</button>
             </form>
           </template>
-          <p><a class="section-link" href="#files"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-open-link"></use></svg>Dateien verwalten und Ordner übertragen</a></p>
+          <p><a class="section-link" href="#files"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-open-link"></use></svg>Dateien verwalten</a></p>
+          <p><a class="section-link" href="#transfer"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-open-link"></use></svg>Ordner übertragen</a></p>
+        </article>
+        <article class="card usb-workspace">
+          <h2>Rettungsstick erstellen</h2>
+          <p>Der Stick startet die Duo und sichert die gesamte eMMC mit Debian, Konten, Passwörtern, Schlüsseln und Einstellungen. Die Dateien der SATA-Freigaben liegen auf den Datenplatten.</p>
+          <form id="recovery-form" class="stack-form">
+            <label>USB-Zieldatenträger <select id="recovery-target" required></select></label>
+            <p>Alle vorhandenen Partitionen auf dem ausgewählten Stick werden überschrieben.</p>
+            <label>Gerätepfad zur Bestätigung <input id="recovery-confirm" autocomplete="off" required></label>
+            <label>Eigene Rettungspassphrase <input id="recovery-key" type="password" minlength="16" maxlength="256" autocomplete="new-password" required></label>
+            <label>Passphrase wiederholen <input id="recovery-repeat" type="password" minlength="16" maxlength="256" autocomplete="new-password" required></label>
+            <p>Die Sicherung ist mit LUKS2 verschlüsselt. Bewahre die Passphrase (mindestens 16 Zeichen) getrennt vom Stick auf. Sie entsperrt die Sicherung auch ohne SMB-Server.</p>
+            <button type="submit" id="recovery-write" disabled>Stick überschreiben und sichern</button>
+            <p id="recovery-status" role="status" aria-live="polite"></p>
+          </form>
         </article>
       </section>
       <section id="files" aria-labelledby="files-title" hidden>
         <div class="section-head">
           <h1 id="files-title">Dateimanager</h1>
-          <button id="files-transfer-link" class="secondary" type="button">Ordnertransfer</button>
         </div>
         <article class="card file-workspace" aria-labelledby="files-title">
           <div class="file-scope">
@@ -580,7 +666,12 @@
           <p id="files-empty">Dateien werden geladen …</p>
           <button id="files-more" class="secondary" type="button" hidden>Weitere Einträge laden</button>
         </article>
-        <details id="transfer-panel" class="card feature-tools">
+      </section>
+      <section id="transfer" aria-labelledby="transfer-title" hidden>
+        <div class="section-head">
+          <h1 id="transfer-title">Dateitransfer</h1>
+        </div>
+        <details id="transfer-panel" class="card feature-tools" open>
           <summary>Ordner übertragen</summary>
           <p id="transfer-message" class="message" role="status"></p>
           <form id="transfer-form" class="stack-form" hidden>
@@ -660,7 +751,8 @@
         <article class="card">
           <p id="cloud-message" class="message" role="status"></p>
           <ul id="cloud-connections" class="manage-list"></ul>
-          <p><a class="section-link" href="#files"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-open-link"></use></svg>Dateien verwalten und Ordner übertragen</a></p>
+          <p><a class="section-link" href="#files"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-open-link"></use></svg>Dateien verwalten</a></p>
+          <p><a class="section-link" href="#transfer"><svg class="icon" aria-hidden="true" focusable="false"><use href="#icon-open-link"></use></svg>Ordner übertragen</a></p>
         </article>
       </section>
       <p id="message" class="message" role="status" aria-live="polite"></p>
@@ -674,6 +766,7 @@
         <option value="drive">Google Drive</option>
         <option value="onedrive">OneDrive</option>
         <option value="nextcloud">Nextcloud</option>
+        <option value="iclouddrive">iCloud Drive (experimentell)</option>
       </select></label>
       <div id="cloud-oauth-fields" class="stack-form">
         <p id="cloud-oauth-reconnect" hidden>PelicanNAS verwendet die gespeicherten App-Daten. Trage hier geänderte Werte ein, etwa ein neues Client-Secret.</p>
@@ -735,6 +828,21 @@
           <button id="cloud-choose-root" type="button" class="secondary" hidden>Ordner wählen</button>
         </div>
         <label class="inline-form"><input id="cloud-read-only" type="checkbox"> Schreibgeschützt</label>
+      </div>
+      <div id="cloud-icloud-fields" class="stack-form" hidden>
+        <p>Verwende das reguläre Passwort deines Apple-Accounts. PelicanNAS speichert die Rclone-Zugangsdaten geschützt auf dem NAS.</p>
+        <label>Apple-Account <input id="cloud-apple-id" maxlength="256" autocapitalize="off" autocomplete="username"></label>
+        <label>Apple-Account-Passwort <input id="cloud-apple-password" type="password" maxlength="1024" autocomplete="off"></label>
+      </div>
+      <div id="cloud-icloud-challenge" class="stack-form" hidden>
+        <p id="cloud-icloud-instructions" role="status"></p>
+        <label id="cloud-apple-code-field">Bestätigungscode
+          <input id="cloud-apple-code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code">
+        </label>
+        <label id="cloud-apple-phone-field">Vertrauenswürdige Telefonnummer
+          <select id="cloud-apple-phone"></select>
+        </label>
+        <button id="cloud-apple-sms" type="submit" class="secondary" formnovalidate>SMS-Code anfordern</button>
       </div>
       <div id="cloud-nextcloud-fields" class="stack-form" hidden>
         <label>HTTPS-WebDAV-Adresse <input id="cloud-url" type="url" maxlength="2048" placeholder="https://cloud.example.org/remote.php/dav/files/name/"></label>

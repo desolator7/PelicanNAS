@@ -9,6 +9,9 @@ from nas_common import command
 
 IDENTIFIER = "pelican-security"
 LABELS = {
+    "certificate": "HTTPS-Zertifikat",
+    "ssh_admin": "Administrativer SSH-Zugang",
+    "sftp_key": "SFTP-Schlüssel",
     "login": "Web-Anmeldung",
     "login_failed": "Anmeldung fehlgeschlagen",
     "logout": "Abgemeldet",

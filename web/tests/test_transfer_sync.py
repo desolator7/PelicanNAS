@@ -124,6 +124,48 @@ class CloudTransferTest(unittest.TestCase):
         self.assertEqual(self.run_transfer("bisync", reverse=True)["state"], "done")
         self.assertFalse(remote.exists())
 
+    def test_onedrive_sync_lists_each_selected_tree_once(self):
+        connection = cloud.registered(self.remote)
+        save(cloud.DIRECTORY / "connections.json", {self.remote: {**connection, "provider": "onedrive"}})
+        for root in (self.local, self.cloud):
+            nested = root / "sample" / "nested"
+            (nested / "empty").mkdir(parents=True)
+            (nested / "file").write_bytes(b"same")
+            os.utime(nested / "file", (1700000000, 1700000000))
+        list_paths = []
+        original = cloud.Remote.raw_list
+
+        def raw_list(remote, parts, **options):
+            list_paths.append((parts, options.get("recursive", False)))
+            return original(remote, parts, **options)
+
+        for _ in range(2):
+            transfer.start(self.fields("bisync", reverse=True))
+            with (patch.object(cloud.Remote, "raw_list", raw_list),
+                  patch.object(cloud.Remote, "cat", side_effect=AssertionError("unexpected cloud download"))):
+                jobs.worker()
+            self.assertEqual(jobs.current()["state"], "done")
+            self.assertEqual(list_paths, [((), False), (("sample",), True), ((), False)])
+            list_paths.clear()
+
+        (self.local / "sample" / "nested" / "file").write_bytes(b"local update")
+        original_item = cloud.Remote.item
+
+        def replaced_folder(remote, parts, **options):
+            item = original_item(remote, parts, **options)
+            if parts == ("sample", "nested"):
+                return {**item, "ID": "replacement"}
+            return item
+
+        with (patch.object(cloud.Remote, "item", replaced_folder),
+              patch.object(cloud.Remote, "put", side_effect=AssertionError("unexpected upload"))):
+            result = self.run_transfer("bisync", reverse=True)
+        self.assertEqual(result["state"], "failed")
+        self.assertIn("„nested“ wurde während des Abgleichs geändert", result["error"])
+        self.assertEqual((self.cloud / "sample" / "nested" / "file").read_bytes(), b"same")
+        self.assertEqual(self.run_transfer("bisync", reverse=True)["state"], "done")
+        self.assertEqual((self.cloud / "sample" / "nested" / "file").read_bytes(), b"local update")
+
     def test_conflicts_keep_both_versions_and_allow_other_files_to_sync(self):
         local, remote = self.local / "sample", self.cloud / "sample"
         local.mkdir()

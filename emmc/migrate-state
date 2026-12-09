@@ -1,0 +1,101 @@
+#!/bin/bash
+# Run in the Duo USB RAM system with the device-specific, checked sector files.
+set -euo pipefail
+export LC_ALL=C
+die() { echo "$*" >&2; exit 1; }
+[[ $# == 2 && $1 == --apply ]] || die 'Aufruf: migrate-state --apply VERZEICHNIS'
+cd "$2"
+sha256sum --strict -c layout.sha256
+[[ $(tr -d '\0' </proc/device-tree/model) == 'WD My Cloud Home Duo' ]] || die 'Falsches Gerät.'
+[[ $(findmnt -rn -o FSTYPE -T /) == tmpfs && -x /usr/local/sbin/pelican-restore ]] || die 'USB-Rettungssystem erforderlich.'
+disk=/dev/mmcblk0
+rootdev=${disk}p5
+statedev=${disk}p2
+[[ $(blockdev --getsize64 "$disk") == 3909091328 ]] || die 'Falsche eMMC-Größe.'
+[[ -z $(lsblk -nr -o MOUNTPOINTS "$disk" | tr -d '[:space:]') ]] || die 'Die eMMC wird verwendet.'
+for node in /sys/class/block/mmcblk0{,p*}; do
+    [[ -z $(ls -A "$node/holders") ]] || die 'Die eMMC wird verwendet.'
+done
+[[ $(blkid -p -s UUID -o value "$rootdev") == 09993189-8ac3-40dd-a5ec-bcb6db55d113 ]] || die 'Unerwartete Systempartition.'
+state_uuid=$(cat state.uuid)
+old_uuid=$(cat state.old-uuid)
+[[ $state_uuid =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ && $old_uuid != "$state_uuid" ]] || die 'Falsche Statuskennung.'
+[[ $(dd if="$disk" bs=1M iflag=skip_bytes,count_bytes skip=512 count=$((290816*512-512)) status=none | sha256sum | cut -d' ' -f1) == "$(cat boot.sha256)" ]] || die 'Bootbereich oder p1 hat sich geändert.'
+stage=$(mktemp -d /run/pelican-migration.XXXXXX)
+root=$stage/root
+state=$stage/state
+mkdir "$root" "$state"
+cleanup() {
+    if mountpoint -q "$state"; then umount "$state"; fi
+    if mountpoint -q "$root"; then umount "$root"; fi
+    for target in "$statedev" "$rootdev" "$disk"; do blockdev --setro "$target" || true; done
+}
+trap cleanup EXIT
+for table in mbr ebr; do
+    sector=0; [[ $table != ebr ]] || sector=3567616
+    dd if="$disk" of="$stage/$table" bs=512 skip="$sector" count=1 status=none
+    cmp -s "$stage/$table" "$table.old" || cmp -s "$stage/$table" "$table.new" || die "Unbekannter $table."
+done
+# Commit only the two previously verified sectors. Each write is independently resumable.
+blockdev --setrw "$disk"
+for table in ebr mbr; do
+    sector=0; [[ $table != ebr ]] || sector=3567616
+    if ! cmp -s "$stage/$table" "$table.new"; then
+        dd if="$table.new" of="$disk" bs=512 seek="$sector" count=1 conv=notrunc,fsync status=none
+    fi
+    dd if="$disk" bs=512 skip="$sector" count=1 status=none | cmp - "$table.new"
+done
+blockdev --rereadpt "$disk"
+udevadm settle
+[[ $(cat /sys/class/block/mmcblk0p2/{start,size} | xargs) == '290816 3276800' ]]
+[[ $(cat /sys/class/block/mmcblk0p5/{start,size} | xargs) == '3567632 3891200' ]]
+[[ ! -e /sys/class/block/mmcblk0p3 && ! -e /sys/class/block/mmcblk0p6 ]]
+blockdev --setrw "$rootdev"
+blockdev --setrw "$statedev"
+checkfs() {
+    local rc=0
+    e2fsck -pf "$1" || rc=$?
+    (( rc <= 1 )) || die "Dateisystemprüfung fehlgeschlagen ($rc)."
+}
+current=$(blkid -p -s UUID -o value "$statedev" || true)
+if [[ $current != "$state_uuid" ]]; then
+    [[ $current == "$old_uuid" || -z $current ]] || die 'Unbekanntes Dateisystem auf p2.'
+    mkfs.ext4 -F -q -L PELICANSTATE -U "$state_uuid" -m 1 -E lazy_itable_init=0,lazy_journal_init=0 "$statedev"
+fi
+checkfs "$rootdev"
+resize2fs "$rootdev"
+checkfs "$rootdev"
+checkfs "$statedev"
+mount -t ext4 -o noatime "$rootdev" "$root"
+mount -t ext4 -o noatime "$statedev" "$state"
+chmod 0700 "$state"
+dirs=(etc/pelicannas var/lib/pelicannas var/lib/pelican-mqtt var/lib/pelican-mqtt-power var/lib/samba var/log)
+if [[ -d $root/var/lib/smartmontools ]]; then dirs+=(var/lib/smartmontools); fi
+for dir in "${dirs[@]}"; do [[ -d $root/$dir && ! -L $root/$dir ]] || die "Fehlendes Verzeichnis /$dir"; done
+if ! grep -Fxq "UUID=$state_uuid /state ext4 defaults,noatime 0 2" "$root/etc/fstab"; then
+    if awk '$1 !~ /^#/ && $2=="/state" {f=1} END{exit !f}' "$root/etc/fstab"; then die 'Vorhandener fremder /state-Eintrag.'; fi
+    (cd "$root"; rsync -aHAXR --numeric-ids --delete "${dirs[@]}" "$state/")
+    (cd "$root"; rsync -aHAXR --numeric-ids --delete --checksum --dry-run --itemize-changes "${dirs[@]}" "$state/") > "$stage/compare"
+    [[ ! -s $stage/compare ]] || die 'Der Inhalts- und Metadatenvergleich ist fehlgeschlagen.'
+    install -d -m 0700 "$root/state"
+    tmp=$(mktemp "$root/etc/.fstab.XXXXXX")
+    cp --preserve=all "$root/etc/fstab" "$tmp"
+    {
+        printf '\n# PelicanNAS persistent state\nUUID=%s /state ext4 defaults,noatime 0 2\n' "$state_uuid"
+        for dir in "${dirs[@]}"; do
+            printf '/state/%s /%s none bind,x-systemd.requires-mounts-for=/state 0 0\n' "$dir" "$dir"
+        done
+    } >> "$tmp"
+    sync -f "$state"
+    mv -fT "$tmp" "$root/etc/fstab"
+    sync -f "$root"
+fi
+for dir in "${dirs[@]}"; do
+    grep -Fxq "/state/$dir /$dir none bind,x-systemd.requires-mounts-for=/state 0 0" "$root/etc/fstab"
+    [[ -d $state/$dir ]]
+done
+umount "$state"
+umount "$root"
+e2fsck -fn "$statedev"
+e2fsck -fn "$rootdev"
+echo 'Neue Partitionen, kopierter Zustand und fstab geprüft. Normalstart bereit.'

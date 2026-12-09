@@ -1,0 +1,9 @@
+[Unit]
+Description=Offenen PelicanNAS-Zertifikatswechsel überwachen
+
+[Path]
+PathExists=/etc/pelicannas/web/cert-management/pending
+Unit=pelican-cert-rollback.service
+
+[Install]
+WantedBy=multi-user.target

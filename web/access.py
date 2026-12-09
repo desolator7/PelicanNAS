@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 import lan
+import ssh_keys
 import usb
 from nas_common import Conflict, atomic_write, command, load, locked, output, save
 
@@ -100,7 +101,9 @@ def config():
 def status():
     state = copy.deepcopy(config())
     for user in state["users"].values():
-        user["keySet"] = bool(user.pop("key"))
+        user["keySet"] = bool(ssh_keys.user_lines(user))
+        user.pop("key", None)
+        user.pop("keys", None)
     state["running"] = {
         protocol: output("systemctl", "is-active", service, check=False) == "active"
         for protocol, service in SERVICES.items()
@@ -281,7 +284,7 @@ def configure_sftp(state, paths, read_only_shares):
             command("mount", "--bind", str(paths[share]), str(target))
             mode = "ro" if share in read_only_shares else user["rights"][share]
             command("mount", "-o", f"remount,bind,{mode},nosuid,nodev,noexec", str(target))
-        atomic_write(KEYS / name, user["key"] + "\n", 0o644)
+        atomic_write(KEYS / name, "\n".join(ssh_keys.user_lines(user)) + "\n", 0o644)
         running = True
     return running
 
@@ -328,13 +331,7 @@ def protocols(request):
 
 
 def public_key(value):
-    parts = value.strip().split(maxsplit=2)
-    if len(parts) < 2 or not re.fullmatch(r"(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521))", parts[0]):
-        raise ValueError("Bitte einen öffentlichen OpenSSH-Schlüssel einfügen.")
-    key = " ".join(parts[:2])
-    if command("ssh-keygen", "-lf", "/dev/stdin", input=(key + "\n").encode(), check=False).returncode:
-        raise ValueError("Der öffentliche SSH-Schlüssel ist ungültig.")
-    return key
+    return ssh_keys.parse(value)["public"]
 
 
 def change(request):
@@ -372,11 +369,11 @@ def change(request):
             raise ValueError("Ungültige Freigaberechte.")
         if not isinstance(key, str) or len(key) > 4096 or not isinstance(secret, str):
             raise ValueError("Ungültige Zugangsdaten.")
-        if not key.strip():
-            key = previous["key"]
-        else:
-            key = public_key(key)
-        if enabled["sftp"] and not key:
+        keys = ssh_keys.user_lines(previous)
+        if key.strip():
+            first = public_key(key)
+            keys = [first, *(line for line in keys[1:] if line.split()[:2] != first.split()[:2])]
+        if enabled["sftp"] and not keys:
             raise ValueError("Für SFTP ist ein öffentlicher SSH-Schlüssel erforderlich.")
         if secret:
             if not 12 <= len(secret.encode()) <= 128 or any(char in secret for char in "\x00\r\n"):
@@ -384,8 +381,34 @@ def change(request):
             password = (name, secret)
         if enabled["smb"] and not (secret or previous["smbSet"]):
             raise ValueError("Für SMB ist ein Passwort erforderlich.")
-        state["users"][name] = {**enabled, "key": key, "smbSet": bool(secret or previous["smbSet"]),
+        state["users"][name] = {**enabled, "keys": keys, "smbSet": bool(secret or previous["smbSet"]),
                                 "rights": {share: right for share, right in rights.items() if right}}
+    elif section == "ssh-keys":
+        name = valid_name(request.get("name"))
+        if name not in state["users"]:
+            raise Conflict("Das Dateikonto existiert nicht mehr.")
+        user = state["users"][name]
+        keys = ssh_keys.user_lines(user)
+        metadata = [ssh_keys.parse(line) for line in keys]
+        if request.get("revision") != ssh_keys.revision("\n".join(keys)):
+            raise Conflict("Die Schlüsselliste wurde zwischenzeitlich geändert.")
+        if request.get("action") == "add":
+            entry = ssh_keys.parse(request.get("public"), request.get("label"))
+            if any(old["fingerprint"] == entry["fingerprint"] for old in metadata):
+                raise Conflict("Dieser Schlüssel ist bereits hinterlegt.")
+            keys.append(entry["public"])
+        elif request.get("action") == "remove":
+            keys = [old["public"] for old in metadata if old["fingerprint"] != request.get("fingerprint")]
+            if len(keys) == len(metadata):
+                raise Conflict("Der Schlüssel ist nicht mehr hinterlegt.")
+            if not keys and user["sftp"]:
+                if request.get("disableSftp") is not True:
+                    raise Conflict("Beim letzten Schlüssel muss SFTP für dieses Konto deaktiviert werden.")
+                user["sftp"] = False
+        else:
+            raise ValueError("Unbekannte Schlüsselaktion.")
+        user.pop("key", None)
+        user["keys"] = keys
     else:
         raise ValueError("Unbekannte Freigabeeinstellung.")
     try:

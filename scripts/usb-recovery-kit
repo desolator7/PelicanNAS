@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Build the public boot partition from the verified generic, keyless RAM system.
+set -euo pipefail
+if [[ $# != 0 && ( $# != 2 || $1 != --install ) ]]; then
+    echo 'Aufruf: usb-recovery-kit [--install IPv4-Adresse]' >&2
+    exit 2
+fi
+project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$project"
+out=$project/out
+base=$out/usb-debian
+( cd "$base"; sha256sum -c ../usb-debian-SHA256SUMS )
+stage=$(mktemp -d "$out/.recovery-kit.XXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+mkdir -p "$stage"/{kit,init,overlay}
+overlay=$stage/overlay
+mkdir -p "$overlay"/{etc/ssh/sshd_config.d,etc/systemd/system/ssh.service.d,etc/systemd/system/multi-user.target.wants,usr/local/sbin}
+install -m 0644 .work/usb-ssh/client.pub "$overlay/etc/ssh/pelican_developer.keys"
+install -m 0644 .work/usb-ssh/host.pub "$overlay/etc/ssh/pelican-expected-host.pub"
+cat > "$overlay/etc/ssh/sshd_config.d/10-pelican-recovery.conf" <<'SSH'
+HostKey /run/pelican-recovery-ssh/ssh_host_ed25519_key
+PermitRootLogin prohibit-password
+AuthenticationMethods publickey
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AllowUsers root
+AuthorizedKeysFile /etc/ssh/pelican_developer.keys
+DisableForwarding yes
+SSH
+install -m 0755 usb-debian/{pelican-restore,recovery-identity} "$overlay/usr/local/sbin/"
+cat > "$overlay/etc/systemd/system/pelican-recovery-identity.service" <<'UNIT'
+[Unit]
+Description=SSH-Identität für die PelicanNAS-USB-Rettung im RAM bereitstellen
+Before=ssh.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/recovery-identity
+UNIT
+printf '[Unit]\nRequires=pelican-recovery-identity.service\nAfter=pelican-recovery-identity.service\n' > "$overlay/etc/systemd/system/ssh.service.d/10-pelican-recovery.conf"
+ln -s /usr/lib/systemd/system/ssh.service "$overlay/etc/systemd/system/multi-user.target.wants/ssh.service"
+archive=rescue.root.emmc.cpio.gz_pad.img
+( cd "$stage/init"; gzip -dc "$base/$archive" | cpio --quiet -id --no-absolute-filenames )
+xz -dc "$base/pelican-debian.tar.xz" > "$stage/rootfs.tar"
+tar -tf "$stage/rootfs.tar" > "$stage/list"
+if grep -Eq '(^|/)(ssh_host_[^/]*_key|identity\.agekey|pelicannas/.+)$' "$stage/list"; then
+    echo 'Das Ausgangssystem enthält eine private Geräteidentität oder PelicanNAS-Konfiguration.' >&2; exit 1
+fi
+tar --append --file="$stage/rootfs.tar" --owner=0 --group=0 -C "$overlay" etc usr
+xz -T2 -3 -c "$stage/rootfs.tar" > "$stage/kit/pelican-debian.tar.xz"
+( cd "$stage/kit"; sha256sum pelican-debian.tar.xz ) > "$stage/init/rootfs.sha256"
+( cd "$stage/init"; find . -print0 | sort -z | cpio --quiet --null -o -H newc --owner=0:0 ) | gzip -n -9 > "$stage/kit/$archive"
+[[ $(stat -c '%s' "$stage/kit/$archive") -le 4194304 ]]
+truncate -s 4194304 "$stage/kit/$archive"
+cp "$base/"{emmc.uImage,rescue.emmc.dtb} "$stage/kit/"
+cat > "$stage/kit/RETTUNG.txt" <<'GUIDE'
+PelicanNAS · WD My Cloud Home Duo
+Oberer USB-Port. Beim Kaltstart die Reset-Taste kurz gedrückt halten.
+Ethernet anschließen. Das Rettungssystem startet im RAM. SSH benötigt den
+zum Gerät gehörenden privaten Administrationsschlüssel auf deinem Rechner.
+Bei beschädigtem System prüfe den neuen SSH-Fingerabdruck an der seriellen
+Konsole oder verwende eine physisch isolierte Direktverbindung.
+pelican-restore --verify prüft das Abbild nach Eingabe der Rettungspassphrase.
+pelican-restore --restore stellt nach zusätzlicher Bestätigung die eMMC wieder her.
+Die zweite USB-Partition enthält das LUKS2-verschlüsselte vollständige
+Systemabbild. SATA-Freigabedateien liegen auf den separaten Datenplatten.
+GUIDE
+( cd "$stage/kit"; sha256sum emmc.uImage rescue.emmc.dtb "$archive" pelican-debian.tar.xz RETTUNG.txt > SHA256SUMS )
+mkdir -p "$out/usb-recovery-kit"
+install -m 0644 "$stage/kit/"* "$out/usb-recovery-kit/"
+if [[ ${1:-} == --install ]]; then
+    tar -C "$out/usb-recovery-kit" -cf - . | "$project/scripts/pelican-ssh" connect "$2" '
+        set -euo pipefail
+        exec 9>/run/pelican-storage-access.lock
+        flock -x 9
+        read -r luks fs < /etc/pelicannas/storage/data
+        test "$(findmnt -rn -o UUID -M /srv/pelican/data)" = "$fs"
+        base=/srv/pelican/data/.pelican-recovery
+        test ! -L "$base"
+        install -d -o root -g root -m 0700 "$base"
+        next=$(mktemp -d "$base/kit.XXXXXX")
+        tar --no-same-owner -xf - -C "$next"
+        (cd "$next"; sha256sum --strict -c SHA256SUMS)
+        if test -e "$base/boot"; then
+            previous=$(mktemp -d "$base/previous.XXXXXX")
+            mv -T "$base/boot" "$previous/current"
+            if ! mv -T "$next" "$base/boot"; then mv -T "$previous/current" "$base/boot"; exit 1; fi
+        else
+            mv -T "$next" "$base/boot"
+        fi
+    '
+fi

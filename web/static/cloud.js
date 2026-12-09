@@ -4,7 +4,7 @@ let cloudState = null;
 
 (() => {
   const endpoint = '/api/cloud';
-  const labels = { drive: 'Google Drive', onedrive: 'OneDrive', nextcloud: 'Nextcloud' };
+  const labels = { drive: 'Google Drive', onedrive: 'OneDrive', nextcloud: 'Nextcloud', iclouddrive: 'iCloud Drive (experimentell)' };
   const dialog = el('cloud-dialog');
   const rootDialog = el('cloud-root-dialog');
   const rootList = el('cloud-root-list');
@@ -18,6 +18,13 @@ let cloudState = null;
   const microsoftTenant = el('cloud-microsoft-tenant');
   let connection;
   let mode;
+  const appleId = el('cloud-apple-id');
+  const applePassword = el('cloud-apple-password');
+  const appleCode = el('cloud-apple-code');
+  const applePhone = el('cloud-apple-phone');
+  const appleSms = el('cloud-apple-sms');
+  const cancel = el('cloud-cancel');
+  let icloudLogin;
   let pending = false;
   let root = '';
   let next;
@@ -40,6 +47,8 @@ let cloudState = null;
 
   function render(status) {
     cloudState = status;
+    const icloud = provider.querySelector('option[value="iclouddrive"]');
+    icloud.disabled = !status.icloudAvailable;
     el('cloud-add').disabled = !status.available;
     const entries = status.connections.map((item) => {
       const row = document.createElement('li');
@@ -94,10 +103,16 @@ let cloudState = null;
   function showFields() {
     const settings = mode === 'settings';
     const isNextcloud = provider.value === 'nextcloud';
+    const isICloud = provider.value === 'iclouddrive';
     const isDrive = provider.value === 'drive';
     const showMicrosoft = !settings && provider.value === 'onedrive';
     const showTenant = showMicrosoft && microsoftAccount.value === 'tenant';
-    el('cloud-oauth-fields').hidden = settings || isNextcloud;
+    el('cloud-oauth-fields').hidden = settings || isNextcloud || isICloud;
+    const appleCredentials = !settings && isICloud && !icloudLogin;
+    el('cloud-icloud-fields').hidden = !appleCredentials;
+    appleId.required = applePassword.required = appleCredentials;
+    el('cloud-provider-field').hidden = Boolean(connection || icloudLogin);
+    el('cloud-settings-fields').hidden = mode === 'reconnect' || Boolean(icloudLogin);
     el('cloud-oauth-reconnect').hidden = mode !== 'reconnect';
     el('cloud-oauth-guide-title').textContent = isDrive ? 'Google Drive einrichten' : 'OneDrive einrichten';
     el('cloud-drive-guide').hidden = !isDrive;
@@ -114,10 +129,21 @@ let cloudState = null;
       el(id).required = !settings && isNextcloud;
     }
     for (const id of ['cloud-client-id', 'cloud-client-secret']) {
-      el(id).required = mode === 'new' && !isNextcloud;
+      el(id).required = mode === 'new' && !isNextcloud && !isICloud;
     }
     el('cloud-url').disabled = settings || !isNextcloud;
-    submit.textContent = settings ? 'Speichern' : isNextcloud ? 'Verbinden'
+    const step = icloudLogin?.step;
+    const expectsCode = step === 'device' || step === 'sms';
+    el('cloud-icloud-challenge').hidden = !step;
+    el('cloud-apple-code-field').hidden = !expectsCode;
+    appleCode.required = expectsCode;
+    appleCode.disabled = !expectsCode;
+    el('cloud-apple-phone-field').hidden = step !== 'phone';
+    applePhone.required = step === 'phone';
+    appleSms.hidden = step !== 'device';
+    submit.textContent = settings ? 'Speichern' : step === 'verify' ? 'Zugriff prüfen und verbinden'
+      : step === 'phone' ? 'SMS-Code anfordern' : expectsCode ? 'Code bestätigen'
+      : isICloud ? 'Bei Apple anmelden' : isNextcloud ? 'Verbinden'
       : isDrive ? 'Bei Google anmelden' : 'Bei Microsoft anmelden';
   }
 
@@ -126,8 +152,6 @@ let cloudState = null;
     mode = nextMode;
     connection = item;
     provider.value = item?.provider || 'drive';
-    el('cloud-provider-field').hidden = Boolean(item);
-    el('cloud-settings-fields').hidden = mode === 'reconnect';
     el('cloud-choose-root').hidden = mode !== 'settings';
     el('cloud-label').value = item?.label || '';
     el('cloud-root').value = item?.root || '';
@@ -179,7 +203,8 @@ let cloudState = null;
   }
 
   el('cloud-add').addEventListener('click', () => open('new'));
-  el('cloud-cancel').addEventListener('click', () => dialog.close());
+  cancel.addEventListener('click', () => { if (!pending) dialog.close(); });
+  dialog.addEventListener('cancel', (event) => { if (pending) event.preventDefault(); });
   provider.addEventListener('change', () => {
     copyStatus.hidden = true;
     guide.open = provider.value !== 'nextcloud';
@@ -211,17 +236,47 @@ let cloudState = null;
     rootDialog.close();
   });
   rootDialog.addEventListener('close', () => { rootGeneration++; });
-  dialog.addEventListener('close', () => form.reset());
+  dialog.addEventListener('close', () => {
+    const login = icloudLogin;
+    icloudLogin = undefined;
+    form.reset();
+    if (login) request(endpoint, { action: 'icloud-cancel', login: login.id }).catch(() => {});
+  });
+
+  function showICloudChallenge(login) {
+    icloudLogin = login;
+    const messages = {
+      device: 'Gib den sechsstelligen Code von deinem vertrauenswürdigen Apple-Gerät ein.',
+      phone: 'Wähle die vertrauenswürdige Telefonnummer für den Bestätigungscode.',
+      sms: 'Gib den sechsstelligen Code ein, den Apple an deine Telefonnummer gesendet hat.',
+      verify: 'Bestätige beim Prüfen des Zugriffs eine mögliche Anfrage von Apple auf deinem vertrauenswürdigen Gerät. Bei erweitertem Datenschutz muss der iCloud-Webzugriff erlaubt sein.',
+    };
+    el('cloud-icloud-instructions').textContent = messages[login.step];
+    appleCode.value = '';
+    applePhone.replaceChildren(...login.phones.map(({ value, label }) => new Option(label, value)));
+    showFields();
+    if (login.step === 'phone') applePhone.focus();
+    else if (login.step === 'verify') submit.focus();
+    else appleCode.focus();
+  }
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (pending) return;
     pending = true;
-    submit.disabled = true;
+    submit.disabled = cancel.disabled = appleSms.disabled = true;
     el('cloud-form-error').textContent = '';
-    const settings = { action: mode === 'settings' ? 'settings' : 'connect', id: connection?.id,
+    let settings = { action: mode === 'settings' ? 'settings' : 'connect', id: connection?.id,
       provider: provider.value, label: el('cloud-label').value.trim(), root: el('cloud-root').value,
       readOnly: el('cloud-read-only').checked };
-    if (mode !== 'settings') {
+    if (icloudLogin) {
+      const answer = event.submitter === appleSms ? 'sms'
+        : icloudLogin.step === 'phone' ? applePhone.value : appleCode.value;
+      settings = { action: 'icloud-continue', login: icloudLogin.id, answer };
+    } else if (mode !== 'settings' && provider.value === 'iclouddrive') {
+      settings.appleId = appleId.value.trim();
+      settings.applePassword = applePassword.value;
+      applePassword.value = '';
+    } else if (mode !== 'settings') {
       Object.assign(settings, provider.value === 'nextcloud'
         ? { url: el('cloud-url').value, username: el('cloud-username').value, password: el('cloud-password').value }
         : { origin: location.origin, clientId: el('cloud-client-id').value, clientSecret: el('cloud-client-secret').value });
@@ -231,17 +286,23 @@ let cloudState = null;
     }
     try {
       const result = await request(endpoint, settings);
+      if (result.icloud) {
+        submit.disabled = false;
+        showICloudChallenge(result.icloud);
+        return;
+      }
       if (result.authorization) {
         location.assign(result.authorization);
         return;
       }
+      icloudLogin = undefined;
       render(result);
       dialog.close();
     } catch (error) {
       el('cloud-form-error').textContent = error.message;
     } finally {
       pending = false;
-      submit.disabled = false;
+      submit.disabled = cancel.disabled = appleSms.disabled = false;
     }
   });
   el('refresh').addEventListener('click', () => { if (!el('cloud').hidden) refresh(); });

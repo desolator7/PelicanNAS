@@ -6,9 +6,9 @@ let storagePending = false;
 const protocols = ['smb', 'sftp'];
 const disabledProtocolSelections = new WeakMap();
 const roleLabels = { '': 'Kein Zugriff', ro: 'Lesen', rw: 'Lesen und schreiben' };
-const usbCompatibilityFilesystems = ['exfat', 'ntfs'];
+const usbCompatibilityFilesystems = ['vfat', 'exfat', 'ntfs'];
 const usbMountableFilesystems = ['btrfs', 'ext4', 'crypto_LUKS', ...usbCompatibilityFilesystems];
-const usbFilesystemLabels = { btrfs: 'Btrfs', ext4: 'ext4', exfat: 'exFAT', ntfs: 'NTFS', crypto_LUKS: 'LUKS' };
+const usbFilesystemLabels = { btrfs: 'Btrfs', ext4: 'ext4', vfat: 'FAT (VFAT)', exfat: 'exFAT', ntfs: 'NTFS', crypto_LUKS: 'LUKS' };
 const usbActionLabels = {
   attach: 'Einbinden',
   partition: 'Neue GPT mit einer Partition',
@@ -119,7 +119,7 @@ function selectUser(name = '') {
   el('user-password').value = '';
   el('user-password').placeholder = entry?.smbSet ? 'Gesetzt · neues Passwort optional' : '';
   el('user-key').value = '';
-  el('user-key').placeholder = entry?.keySet ? 'Gesetzt · neuen Schlüssel zum Ersetzen einfügen' : 'ssh-ed25519 …';
+  el('user-key').placeholder = entry?.keySet ? 'Gesetzt · ersten Schlüssel hier ersetzen, weitere unter SSH-Schlüssel verwalten' : 'ssh-ed25519 …';
   const fields = Object.keys(accessState.shares).map((share) => {
     const label = document.createElement('label');
     label.textContent = share;
@@ -359,6 +359,7 @@ function renderUSB(state, followUp) {
     }];
   }));
   usbState = state;
+  renderRecoveryDisks(state.disks);
   const registered = new Map(state.volumes.map((volume) => [volume.id, volume]));
   const disks = state.disks.map((disk) => usbDiskRow(disk, previous.get(disk.id),
     followUp?.disk === disk.id ? followUp : null,
@@ -644,6 +645,75 @@ for (const section of ['services', 'share', 'user']) {
 }
 el('new-share').addEventListener('click', () => { if (accessState) selectShare(); });
 el('new-user').addEventListener('click', () => { if (accessState) selectUser(); });
+const recoveryForm = el('recovery-form');
+let recoveryBusy = false;
+let recoveryTimer;
+
+function clearRecoveryFields() {
+  for (const id of ['recovery-confirm', 'recovery-key', 'recovery-repeat']) el(id).value = '';
+}
+
+function updateRecoveryForm() {
+  const hasDisk = Boolean(el('recovery-target').value);
+  el('recovery-write').disabled = recoveryBusy || !hasDisk;
+  el('recovery-target').disabled = recoveryBusy;
+  for (const id of ['recovery-confirm', 'recovery-key', 'recovery-repeat']) el(id).disabled = recoveryBusy || !hasDisk;
+}
+
+function renderRecoveryDisks(disks) {
+  const select = el('recovery-target');
+  const previous = select.value;
+  const options = disks.map((disk) => [disk.id,
+    `${disk.model || 'USB-Datenträger'} · ${(disk.size / 1024 ** 3).toLocaleString('de-DE', {maximumFractionDigits: 1})} GiB · ${disk.path}`]);
+  options.unshift(['', disks.length ? 'Datenträger auswählen' : 'Kein USB-Datenträger angeschlossen']);
+  addOptions(select, options, previous);
+  if (previous !== select.value) clearRecoveryFields();
+  updateRecoveryForm();
+}
+
+function showRecovery(state) {
+  const previous = recoveryBusy;
+  recoveryBusy = state.phase === 'running';
+  el('recovery-status').textContent = state.message;
+  updateRecoveryForm();
+  clearTimeout(recoveryTimer);
+  if (recoveryBusy) recoveryTimer = setTimeout(refreshRecovery, 3000);
+  else if (previous) refreshUSB();
+}
+
+async function refreshRecovery() {
+  try {
+    showRecovery(await request('/api/recovery'));
+  } catch (error) {
+    el('recovery-status').textContent = error.message;
+    if (recoveryBusy) recoveryTimer = setTimeout(refreshRecovery, 5000);
+  }
+}
+
+el('recovery-target').addEventListener('change', () => { clearRecoveryFields(); updateRecoveryForm(); });
+recoveryForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const disk = usbState?.disks.find((entry) => entry.id === el('recovery-target').value);
+  if (!disk || recoveryBusy) return;
+  const confirm = el('recovery-confirm').value;
+  const passphrase = el('recovery-key').value;
+  const repeat = el('recovery-repeat').value;
+  if (confirm !== disk.path || repeat !== passphrase) {
+    el('recovery-status').textContent = confirm !== disk.path ? 'Gib den angezeigten Gerätepfad ein.' : 'Die Passphrasen stimmen nicht überein.';
+    return;
+  }
+  clearRecoveryFields();
+  recoveryBusy = true;
+  updateRecoveryForm();
+  try {
+    showRecovery(await request('/api/recovery', {disk: disk.id, path: disk.path, confirm, passphrase, repeat}));
+  } catch (error) {
+    showRecovery({phase: 'error', message: error.message});
+  }
+});
+window.addEventListener('hashchange', () => { if (location.hash === '#usb') refreshRecovery(); });
+if (location.hash === '#usb') refreshRecovery();
+
 el('scan-usb').addEventListener('click', refreshUSB);
 const usbNameDialog = el('usb-name-dialog');
 el('usb-name-cancel').addEventListener('click', () => usbNameDialog.close());

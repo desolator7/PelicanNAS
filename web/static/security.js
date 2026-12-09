@@ -83,6 +83,7 @@
       const state = await request('/api/security/mqtt', data);
       if (data.action === 'apply') {
         renderMqtt(state);
+        window.dispatchEvent(new Event('pelican-mqtt-updated'));
         await loadAudit();
       }
       result('security-mqtt-result', data.action === 'apply' ? 'Übernommen. Bridge ist verbunden.' : 'Broker-Anmeldung erfolgreich.');

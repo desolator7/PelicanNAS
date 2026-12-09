@@ -2,6 +2,7 @@
 
 (() => {
   const endpoint = '/api/transfer';
+  const view = el('transfer');
   const panel = el('transfer-panel');
   const jobsEndpoint = '/api/transfer/jobs';
   const jobsPanel = el('transfer-jobs-panel');
@@ -44,7 +45,7 @@
   let jobsPending = false;
   let manualReport;
 
-  const visible = () => panel.open && !el('files').hidden;
+  const visible = () => panel.open && !view.hidden;
   const active = () => ['queued', 'running'].includes(job?.state);
   const parameters = () => ({ sourceVolume: sourceVolume.value, targetVolume: targetVolume.value });
   const append = (path, name) => path ? `${path}/${name}` : name;
@@ -490,7 +491,7 @@
   }
 
   async function loadConflicts(after) {
-    if (conflictBusy || !conflictsPanel.open || el('files').hidden) return;
+    if (conflictBusy || !conflictsPanel.open || view.hidden) return;
     conflictBusy = true;
     try {
       const result = await request(after ? `${conflictsEndpoint}?after=${encodeURIComponent(after)}` : conflictsEndpoint);
@@ -538,6 +539,7 @@
   }
 
   conflictsPanel.addEventListener('toggle', () => loadConflicts());
+  window.addEventListener('hashchange', () => loadConflicts());
   el('transfer-show-conflicts').addEventListener('click', () => {
     conflictsPanel.open = true;
     conflictsPanel.querySelector('summary').focus();
@@ -597,14 +599,14 @@
     });
     if (!elements.length) {
       const empty = document.createElement('li');
-      empty.textContent = 'Wähle im Ordnertransfer Quelle, Ziel und Ordner aus, um einen Job einzurichten.';
+      empty.textContent = 'Wähle unter „Ordner übertragen“ Quelle, Ziel und Ordner aus, um einen Job einzurichten.';
       elements.push(empty);
     }
     el('transfer-jobs-list').replaceChildren(...elements);
   }
 
   async function pollJobs() {
-    if (el('files').hidden || !jobsPanel.open || jobsPolling || jobsPending) return;
+    if (view.hidden || !jobsPanel.open || jobsPolling || jobsPending) return;
     jobsPolling = true;
     try {
       const status = await request(jobsEndpoint);
@@ -726,5 +728,6 @@
   jobsPanel.addEventListener('toggle', pollJobs);
   window.addEventListener('hashchange', pollJobs);
   window.setInterval(pollJobs, 3500);
-  showVolumes();
+  if (visible()) showVolumes();
+  poll();
 })();

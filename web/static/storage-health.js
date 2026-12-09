@@ -7,6 +7,8 @@
   const scrubLabels = { unmounted: 'ausgehängt', unavailable: 'nicht verfügbar', unknown: 'unbekannt',
     ready: 'bereit', finished: 'abgeschlossen', running: 'läuft', aborted: 'abgebrochen',
     canceled: 'abgebrochen', failed: 'fehlgeschlagen', never: 'noch kein Lauf' };
+  const smartSources = { manual: 'Manuell', periodic: 'Tägliche Abfrage',
+    replication: 'Replikation', scrub: 'Btrfs-Scrub' };
   let usbScrubRunning = false;
   let refreshing = false;
   const text = (tag, value, className = '') => {
@@ -103,6 +105,43 @@
     card.append(history);
   }
 
+  function emmcFreeTrend(emmc, samples, checked) {
+    const day = 24 * 60 * 60 * 1000;
+    const period = 30 * day;
+    const current = Date.parse(checked);
+    let baseline;
+    for (const sample of samples) {
+      const age = current - Date.parse(sample?.checked);
+      if (!(age >= day && age <= period + day) || !Number.isFinite(sample?.free?.available)
+          || sample.free.total !== emmc.total) continue;
+      if (!baseline || Math.abs(age - period) < Math.abs(baseline.age - period)) {
+        baseline = { age, available: sample.free.available };
+      }
+    }
+    if (!baseline) return 'Für den Vergleich fehlen ältere Messungen zur aktuellen Partitionsgröße.';
+
+    const days = Math.round(baseline.age / day);
+    const span = days === 1 ? 'einem Tag' : `${days} Tagen`;
+    const difference = (emmc.available - baseline.available) / 1024 ** 2;
+    const magnitude = Math.round(Math.abs(difference));
+    const change = magnitude === 0 ? 'unverändert viel Platz frei'
+      : `${number.format(magnitude)} MiB ${difference > 0 ? 'mehr' : 'weniger'} frei`;
+    return `Seit der Messung vor ${span} ${change}.`;
+  }
+
+  function emmcWear(value) {
+    const lifeRange = (code) => {
+      if (!/^0x0[1-9ab]$/i.test(code)) return '';
+      const level = Number(code);
+      return level === 11 ? 'über 100 %' : `${(level - 1) * 10}–${level * 10} %`;
+    };
+    const [typeA, typeB] = (value || '').trim().split(/\s+/, 2).map(lifeRange);
+    if (!typeA && !typeB) return 'Geschätzter Verschleiß nicht verfügbar.';
+    if (typeA === typeB) return `Geschätzter Verschleiß ${typeA}.`;
+    const types = [typeA && `Typ A ${typeA}`, typeB && `Typ B ${typeB}`].filter(Boolean);
+    return `Geschätzter Verschleiß (${types.join(', ')}).`;
+  }
+
   function usbButton(label, callback, disabled = false) {
     const button = text('button', label, 'secondary');
     button.type = 'button';
@@ -119,7 +158,7 @@
       const header = text('header', '', 'storage-usb-head');
       header.append(createIcon('usb'), text('h3', volume.label));
       card.append(header);
-      const format = { btrfs: 'Btrfs', ext4: 'ext4', exfat: 'exFAT', ntfs: 'NTFS',
+      const format = { btrfs: 'Btrfs', ext4: 'ext4', vfat: 'FAT (VFAT)', exfat: 'exFAT', ntfs: 'NTFS',
         crypto_LUKS: 'LUKS' }[volume.filesystem];
       const state = volume.mounted ? (volume.readOnly ? 'Schreibgeschützt' : 'Lesen und schreiben')
         : volume.connected ? 'Nicht eingebunden' : 'Nicht angeschlossen';
@@ -162,20 +201,21 @@
     if (!warning.childElementCount) warning.append(text('li', 'Keine Auffälligkeiten erkannt.'));
     const smart = document.getElementById('smart-history');
     smart.replaceChildren();
-    for (const [role, entries] of Object.entries(value.smart || {})) {
-      if (role === 'emmc') continue;
+    for (const [role, label] of [['data', 'SATA 1'], ['replica', 'SATA 2']]) {
+      const measurements = (value.smart?.[role] || []).filter((entry) => entry.query === 'ok');
       const card = document.createElement('article');
       card.className = 'card';
-      card.append(text('h3', role === 'data' ? 'SMART-Verlauf für SATA 1' : 'SMART-Verlauf für SATA 2'));
-      const latest = entries[entries.length - 1];
-      card.append(text('p', !latest ? 'Noch keine SMART-Messung.' : latest.query === 'standby' ? 'Letzte Abfrage: Platte war im Standby.' : latest.passed === true ? 'Letzte Abfrage: bestanden.' : latest.passed === false ? 'Letzte Abfrage: Fehler gemeldet.' : 'Letzte Abfrage nicht vollständig möglich.'));
+      card.append(text('h3', `SMART-Verlauf für ${label}`));
+      const latest = measurements.at(-1);
+      card.append(text('p', !latest ? 'Noch keine SMART-Messung.' : latest.passed
+        ? 'Letzte Messung bestanden.' : 'Letzte Messung meldet einen Fehler.'));
       if (latest?.checked) card.append(text('small', date(latest.checked)));
       const scrub = value.scrub?.[role];
       card.append(text('p', `Btrfs-Scrub: ${scrubLabels[scrub?.state] || 'noch kein Ergebnis'}${scrub?.errors ? ` (${scrub.errors} Fehler)` : ''}`));
-      showHistory(card, entries, (sample) => {
-        if (sample.query === 'standby') return 'Standby';
-        if (sample.query !== 'ok') return 'Ohne SMART-Werte';
-        return [sample.temp == null ? '' : `${sample.temp} °C`,
+      showHistory(card, measurements, (sample) => {
+        return [smartSources[sample.source], sample.passed ? 'Bestanden' : 'Fehler gemeldet',
+          sample.temp == null ? '' : `${sample.temp} °C`,
+          sample.reallocated == null ? '' : `${sample.reallocated} neu zugewiesen`,
           sample.pending == null ? '' : `${sample.pending} ausstehend`,
           sample.uncorrectable == null ? '' : `${sample.uncorrectable} nicht korrigierbar`].filter(Boolean).join(', ');
       });
@@ -188,8 +228,8 @@
       card.append(text('h3', 'eMMC-Verlauf'));
       card.append(text('p', `${Math.round(emmc.available / 1024 / 1024)} MiB frei von ${Math.round(emmc.total / 1024 / 1024)} MiB.`));
       const samples = value.smart?.emmc || [];
-      card.append(text('small', `${samples.length} von 90 Messpunkten gespeichert`));
-      if (emmc.life && Object.keys(emmc.life).length) card.append(text('p', `Lebensdauer-Schätzung: ${emmc.life.life_time || 'nicht verfügbar'}`));
+      card.append(text('p', emmcFreeTrend(emmc, samples, value.checked)));
+      card.append(text('p', emmcWear(emmc.life?.life_time)));
       showHistory(card, samples, (sample) => `${size(sample.free?.available)} frei`);
       smart.append(card);
     }
@@ -210,6 +250,24 @@
       if (typeof window.message === 'function') window.message(error.message, true);
     }
     finally { refreshing = false; }
+  }
+
+  async function checkSmart() {
+    const button = el('health');
+    button.disabled = true;
+    message('SMART-Werte werden erfasst …');
+    try {
+      const samples = await request('/api/health/refresh', {});
+      await Promise.all([refresh(), refreshData()]);
+      const failed = [samples.data?.query !== 'ok' && 'SATA 1', samples.replica?.query !== 'ok' && 'SATA 2']
+        .filter(Boolean);
+      if (failed.length) message(`SMART-Werte für ${failed.join(' und ')} konnten nicht gelesen werden.`, true);
+      else message('SMART-Werte für beide SATA-Platten gespeichert.');
+    } catch (error) {
+      message(error.message, true);
+    } finally {
+      button.disabled = false;
+    }
   }
 
   async function startScrub(target, button, usb = false) {
@@ -244,6 +302,7 @@
 
   ensure();
   refreshData();
+  el('health').addEventListener('click', checkSmart);
   window.addEventListener('hashchange', () => { if (!el('storage').hidden) refreshData(); });
   el('refresh').addEventListener('click', () => { if (!el('storage').hidden) refreshData(); });
   window.setInterval(() => {

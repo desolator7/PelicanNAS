@@ -21,6 +21,7 @@ from urllib.parse import parse_qsl, quote, urlsplit
 
 import security_audit
 import web_security
+import tls_identity
 import file_stream
 import lan
 
@@ -34,6 +35,7 @@ SESSION_COOKIE = "__Host-pelican-session"
 SESSION_SECONDS = 12 * 60 * 60
 RETRY_SECONDS = 60
 ASSETS = {"/": ("index.html", "text/html; charset=utf-8"),
+          "/identities.js": ("identities.js", "text/javascript; charset=utf-8"),
           "/security.js": ("security.js", "text/javascript; charset=utf-8"),
           "/interface.js": ("interface.js", "text/javascript; charset=utf-8"),
           "/style.css": ("style.css", "text/css; charset=utf-8"),
@@ -53,6 +55,7 @@ ASSETS = {"/": ("index.html", "text/html; charset=utf-8"),
 PUBLIC_ASSETS = {"/style.css", "/familjen-grotesk.woff2", "/ibm-plex-sans.woff2",
                  "/cloud/oauth/callback", "/cloud-oauth.js"}
 FEATURES = {
+    "/api/recovery": "recovery",
     "/api/snapshots": "snapshots",
     "/api/storage-health": "storage_health",
     "/api/sessions": "sessions",
@@ -251,6 +254,29 @@ class Handler(web_security.SecurityHandler, BaseHTTPRequestHandler):
         self.reply_json(403, {"error": "Zugriff nur aus dem Heimnetz."})
         return False
 
+    def identity_get(self, path):
+        if not self.has_session():
+            self.reply_json(403, {"error": "Bitte im Webinterface anmelden."})
+            return
+        if path == "/api/security/identities":
+            self.answer_control("identity_status")
+            return
+        files = {"active": "pelicannas.crt", "candidate": "pelicannas-entwurf.crt",
+                 "csr": "pelicannas.csr", "host": "pelicannas-host.pub"}
+        which = path.rsplit("/", 1)[-1]
+        if path != "/api/security/identities/" + which or which not in files:
+            self.reply_json(404, {"error": "Datei nicht gefunden."})
+            return
+        try:
+            reply = control("identity_download", which=which)
+            if "data" in reply:
+                self.respond(200, reply["data"].encode(), "application/octet-stream",
+                             [("Content-Disposition", f'attachment; filename="{files[which]}"')])
+            else:
+                self.reply_json(reply.get("status", 503), {"error": reply.get("error", "Datei nicht verfügbar.")})
+        except (OSError, ValueError):
+            self.reply_json(503, {"error": "Der Systemdienst ist nicht erreichbar."})
+
     def answer_control(self, operation, **fields):
         try:
             reply = control(operation, **fields)
@@ -392,7 +418,9 @@ class Handler(web_security.SecurityHandler, BaseHTTPRequestHandler):
             return
         if not self.authorize_api():
             return
-        if path in ("/api/security", "/api/security/audit", "/api/security/mqtt"):
+        if path == "/api/security/identities" or path.startswith("/api/security/identities/"):
+            self.identity_get(path)
+        elif path in ("/api/security", "/api/security/audit", "/api/security/mqtt"):
             if not self.has_session():
                 self.reply_json(403, {"error": "Bitte im Webinterface anmelden."})
             elif path == "/api/security":
@@ -453,7 +481,7 @@ class Handler(web_security.SecurityHandler, BaseHTTPRequestHandler):
             return
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= 12288:
+            if not 0 < size <= (98304 if path == "/api/security/identities" else 12288):
                 raise ValueError
             data = json.loads(self.rfile.read(size))
             if not isinstance(data, dict):
@@ -463,9 +491,14 @@ class Handler(web_security.SecurityHandler, BaseHTTPRequestHandler):
             return
         if path == "/api/lan/ipv4":
             self.lan_ipv4_request(data)
-        elif path in ("/api/security", "/api/security/mqtt"):
+        elif path in ("/api/security", "/api/security/mqtt", "/api/security/identities"):
             if not self.has_session() or self.headers.get("Origin") != "https://" + self.headers.get("Host", ""):
                 self.reply_json(403, {"error": "Eine Websitzung auf diesem NAS ist erforderlich."})
+            elif path.endswith("/identities"):
+                self.answer_control("identity_change", fields=data, served={
+                    "version": self.connection.pelican_generation, "accepted": self.connection.pelican_accepted,
+                    "host": urlsplit("https://" + self.headers["Host"]).hostname,
+                })
             elif path.endswith("/mqtt"):
                 self.answer_control("mqtt_change", fields=data)
             else:
@@ -510,15 +543,25 @@ class Server(ThreadingHTTPServer):
         self.auth_lock = Lock()
         self.failed = {}
         self.sessions = {}
-        self.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        self.tls.minimum_version = ssl.TLSVersion.TLSv1_2
-        self.tls.load_cert_chain(CONFIG / "tls.crt", CONFIG / "tls.key")
+        self.generation = tls_identity.active(CONFIG)
+        self.tls = tls_identity.context(tls_identity.directory(CONFIG, self.generation))
         super().__init__(ADDRESS, Handler)
 
     def get_request(self):
         conn, address = super().get_request()
         conn.settimeout(12)
-        return self.tls.wrap_socket(conn, server_side=True, do_handshake_on_connect=False), address
+        try:
+            version = tls_identity.active(CONFIG)
+            if version != self.generation:
+                self.tls = tls_identity.context(tls_identity.directory(CONFIG, version))
+                self.generation = version
+            wrapped = self.tls.wrap_socket(conn, server_side=True, do_handshake_on_connect=False)
+            wrapped.pelican_accepted = time.monotonic()
+            wrapped.pelican_generation = version
+            return wrapped, address
+        except (OSError, ValueError):
+            conn.close()
+            raise
 
 
 if __name__ == "__main__":

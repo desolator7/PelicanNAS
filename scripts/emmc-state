@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Prepare the device-specific layout on the running NAS, then apply from USB RAM.
+set -euo pipefail
+umask 077
+project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+usage() { echo 'emmc-state prepare IPV4 PLANORDNER | apply IPV4 PLANORDNER BACKUPORDNER' >&2; exit 2; }
+[[ $# -ge 3 ]] || usage
+ssh=("$project/scripts/pelican-ssh" connect "$2")
+case $1 in
+    prepare)
+        [[ $# == 3 ]] || usage
+        mkdir -m 0700 -- "$3"
+        plan=$(realpath "$3")
+        "${ssh[@]}" 'set -eu; test "$(findmnt -rn -o SOURCE -M /)" = /dev/mmcblk0p5; dd if=/dev/mmcblk0 bs=512 count=1 status=none; dd if=/dev/mmcblk0 bs=512 skip=3567616 count=1 status=none' > "$plan/old.tables"
+        python3 "$project/emmc/state-tables.py" "$plan/old.tables" "$plan"
+        cat /proc/sys/kernel/random/uuid > "$plan/state.uuid"
+        "${ssh[@]}" 'blkid -p -s UUID -o value /dev/mmcblk0p2' > "$plan/state.old-uuid"
+        "${ssh[@]}" 'set -o pipefail; dd if=/dev/mmcblk0 bs=1M iflag=skip_bytes,count_bytes skip=512 count=$((290816*512-512)) status=none | sha256sum | cut -d" " -f1' > "$plan/boot.sha256"
+        (cd "$plan"; sha256sum {mbr,ebr}.{old,new} state.uuid state.old-uuid boot.sha256 > layout.sha256)
+        ;;
+    apply)
+        [[ $# == 4 ]] || usage
+        plan=$(realpath "$3")
+        backup=$(realpath "$4")
+        (cd "$plan"; sha256sum --strict -c layout.sha256)
+        (cd "$backup"; grep -Eq '^[0-9a-f]{64}  system\.luks$' SHA256SUMS; sha256sum --strict -c SHA256SUMS)
+        expected=$(cryptsetup luksUUID "$backup/system.luks")
+        actual=$("${ssh[@]}" 'set -eu; test "$(findmnt -rn -o FSTYPE -T /)" = tmpfs; test -x /usr/local/sbin/pelican-restore; cryptsetup luksUUID /dev/disk/by-partlabel/PelicanBackup')
+        [[ -n $expected && $expected == "$actual" ]] || { echo 'Die externe Kopie passt nicht zum Rettungsstick.' >&2; exit 1; }
+        remote=$("${ssh[@]}" 'mktemp -d /run/pelican-state.XXXXXX')
+        [[ $remote =~ ^/run/pelican-state\.[[:alnum:]]+$ ]]
+        tar -C "$plan" -cf - {mbr,ebr}.{old,new} state.uuid state.old-uuid boot.sha256 layout.sha256 \
+            -C "$project/emmc" migrate-state | "${ssh[@]}" "tar -xf - -C '$remote'"
+        "${ssh[@]}" "bash '$remote/migrate-state' --apply '$remote'"
+        ;;
+    *) usage ;;
+esac

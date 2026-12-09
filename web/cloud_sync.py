@@ -144,6 +144,27 @@ def cloud_identity(volume, folder):
     return path, item.get("ID")
 
 
+def cloud_tree(folder, name):
+    root = (name,)
+    listings = {root: {}}
+    for item in folder.remote.raw_list((*folder.path, name), recursive=True, hashes=True):
+        parts = tuple(item["Path"].split("/"))
+        if parts[-1] != item["Name"] or any(part in {"", ".", ".."} for part in parts):
+            raise Conflict("Die Cloud hat einen ungültigen Ordnerbestand geliefert.")
+        path = (*root, *parts)
+        siblings = listings.setdefault(path[:-1], {})
+        if parts[-1] in siblings:
+            item = {"ambiguous": True}
+        elif item["IsDir"]:
+            listings.setdefault(path, {})
+        siblings[parts[-1]] = folder.convert(item)
+    for path in listings.keys() - {root}:
+        entry = listings.get(path[:-1], {}).get(path[-1])
+        if not entry or not (entry["folder"] or entry.get("ambiguous")):
+            raise Conflict("Die Cloud hat einen unvollständigen Ordnerbestand geliefert.")
+    return listings
+
+
 def save_state(path, node, previous):
     if node != previous:
         if node is None:
@@ -199,8 +220,26 @@ class Sync:
         self.rows = []
         self.deletions = []
         self.source_directories = {}
+        self.cloud_snapshot = {}
+        self.cloud_top = None
         self.context = conflicts.key([self.directory.name, name])
         return self.directory / (hashlib.sha256(name.encode()).hexdigest() + ".json")
+
+    def check_cloud_parent(self, path):
+        # A collected listing is suitable for comparison. Check the directory
+        # identities against OneDrive again before applying a change.
+        if not self.cloud_snapshot:
+            return
+        folder = self.parents[1]
+        for depth, name in enumerate(path[:-1], 1):
+            parent = path[:depth]
+            if parent not in self.cloud_snapshot:
+                break
+            expected = self.cloud_top if depth == 1 else self.cloud_snapshot[parent[:-1]][name]
+            current = folder.remote.item((*folder.path, *parent))
+            if (not current or not current["IsDir"] or cloud.unsupported(current)
+                    or current.get("ID") != directory_id(expected)):
+                raise Conflict(f"Der Cloud-Ordner „{name}“ wurde während des Abgleichs geändert.")
 
     def conflict_row(self, path, reason, entries, choices=()):
         ui_entries = entries[::-1] if self.first else entries
@@ -265,6 +304,7 @@ class Sync:
             raise
 
     def copy(self, parents, entries, path, side, *, archive=False):
+        self.check_cloud_parent(path)
         name = path[-1]
         source, target = parents[side], parents[1 - side]
         entry, old = entries[side], entries[1 - side]
@@ -354,6 +394,7 @@ class Sync:
             current, entry = parents[side], entries[side]
             if self.two_way and previous is not None:
                 if unchanged_tree(current, name, entry, previous, side):
+                    self.check_cloud_parent(path)
                     check_current(parents[1 - side], name, None)
                     self.trash(current, path, entry, side)
                     return None
@@ -361,6 +402,9 @@ class Sync:
                     return self.conflict(path, "Ordner gelöscht und auf der anderen Seite verändert", entries, previous)
             if not entry["folder"]:
                 return self.copy(parents, entries, path, side)
+            self.check_cloud_parent(path)
+            if self.cloud_snapshot and isinstance(current, CloudFolder):
+                check_current(current, name, entry)
             parents[1 - side].mkdir(name)
             entries[1 - side] = parents[1 - side].describe(name)
             left, right = entries
@@ -378,11 +422,13 @@ class Sync:
         old = previous["children"] if previous and previous.get("dirs") == identities else {}
         if self.mirror:
             self.source_directories[path] = entries[0]["signature"]
+        snapshot = self.cloud_snapshot.get(path)
         with ExitStack() as stack:
-            for parent, entry in zip(parents, entries):
-                check_current(parent, name, entry)
+            check_current(parents[0], name, entries[0])
+            if snapshot is None:
+                check_current(parents[1], name, entries[1])
             folders = [stack.enter_context(parent.child(name)) for parent in parents]
-            lists = [folder.entries() for folder in folders]
+            lists = [folders[0].entries(), folders[1].entries() if snapshot is None else snapshot]
             names = lists[0].keys() | lists[1].keys()
             blocked = case_collisions(names)
             children = old.copy()
@@ -471,6 +517,13 @@ class Sync:
             result = node
 
         try:
+            if (self.two_way and self.parents[1].remote.connection["provider"] == "onedrive"
+                    and name not in blocked and all(entry and entry["folder"] and not entry["special"] for entry in entries)):
+                self.cloud_snapshot = cloud_tree(self.parents[1], name)
+                self.cloud_top = entries[1]
+            for parent, entry in zip(self.parents, entries):
+                if not entry or not entry["special"]:
+                    check_current(parent, name, entry)
             if name in blocked:
                 self.conflict((name,), "Ordnername kollidiert mit einem anderen Eintrag", entries, previous)
             elif any(entry and (not entry["folder"] or entry["special"]) for entry in entries):
@@ -532,9 +585,6 @@ def execute(job, progress):
         blocked = case_collisions(lists[0].keys() | lists[1].keys())
         for name in job["folders"]:
             entries = [items.get(name) for items in lists]
-            for parent, entry in zip(sync.parents, entries):
-                if not entry or not entry["special"]:
-                    check_current(parent, name, entry)
             sync.run_folder(name, entries, blocked)
             progress(job)
         if sync.total_conflicts:

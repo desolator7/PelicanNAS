@@ -1,0 +1,11 @@
+[Unit]
+Description=Verschlüsselten PelicanNAS-Rettungsstick erstellen
+CollectMode=inactive-or-failed
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/lib/pelican-web/recovery.py write
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+UMask=0077
+LimitCORE=0
+PrivateMounts=yes
